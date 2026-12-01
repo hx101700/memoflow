@@ -1,6 +1,6 @@
 # 当前开发检查点
 
-更新：2026-12-01。v0.1.7代码已由dev快进合并master，两分支已推送；主要实现提交9094dd6，固定BL2.14.0。中英文说明与双包已上传至[GitHub Releases中的v0.1.7草稿](https://github.com/hx101700/memoflow/releases)，附件大小和摘要已回读核对。用户授权本轮合并与准备发布；正式公开发布留待后续明确指令，当前公开最新版仍为v0.1.6。
+更新：2026-12-01。用户已明确授权正式发布，[v0.1.7](https://github.com/hx101700/memoflow/releases/tag/v0.1.7)已发布并设为latest，固定BL2.14.0。标签提交593e17b，包含主要实现9094dd6与交接文档；dev/master已同步。发布复用已验收草稿、中英文说明与双包，附件大小和摘要回读一致，历史版本及附件保持。
 
 ## 当前实现与决定
 
@@ -27,6 +27,6 @@
 
 ## 交付及未闭环
 
-待发布包为dist/release-v0.1.7/asr-transcription.zip与asr-transcription-lite.zip，已作为草稿附件上传。两包源码/README字节、CRC、固定清单与运行时摘要已核对；包内bootstrap复用、doctor、网页版本0.1.7/HTTP200、回听预选及取消退出通过。草稿ID464555506，发布回执.runtime/v0.1.7-draft-receipt.json，包摘要见.runtime/v0.1.7-package-check.json与ACCEPTANCE。此前候选目录为先前批次。开发文档/图/测试/数据均排除；用户已安装副本保持，既有v0.1.0至v0.1.6和附件均保留。后续若获正式发布授权，复用此草稿及附件；本轮不发布标签或切换latest。
+已发布包为dist/release-v0.1.7/asr-transcription.zip与asr-transcription-lite.zip。两包源码/README字节、CRC、固定清单与运行时摘要已核对；包内bootstrap复用、doctor、网页版本0.1.7/HTTP200、回听预选及取消退出通过。Release ID464555506，正式发布回执.runtime/v0.1.7-publish-receipt.json，包摘要见.runtime/v0.1.7-package-check.json与ACCEPTANCE。此前候选目录为先前批次。开发文档/图/测试/数据均排除；用户已安装副本保持，既有v0.1.0至v0.1.6和附件均保留。后续开发从dev继续，保持已发布标签与附件不变。
 
 新版本当前转写流程会自动恢复上述401；旧机仍需安装本候选并验证，当前实测不等于已在该机执行。此前浏览器打不开的分享隐藏了工具结果，具体权限/网络根因未定。真实测试仅用官方公开短音频，不构成长录音准确率或Office逐页视觉验收。现行问题见ISSUES，历史证据保留ACCEPTANCE/DEVLOG。

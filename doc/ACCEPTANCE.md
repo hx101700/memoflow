@@ -2,7 +2,7 @@
 
 ## 2026-12-01 v0.1.7合并与发布准备
 
-版本通过npm version统一为0.1.7（根package/lock与BL运行包package/lock），BL固定2.14.0。用户已授权合并master和准备发布，本轮以GitHub草稿交付，未授权公开发布新版本。
+版本通过npm version统一为0.1.7（根package/lock与BL运行包package/lock），BL固定2.14.0。准备阶段按用户授权合并master并上传GitHub草稿；后续正式发布记录见本节末尾。
 
 | 检查 | 实际结果 |
 | --- | --- |
@@ -23,6 +23,8 @@
 | asr-transcription-lite.zip | 419159 | 55 | `72eb88a486379117f62d7c7dcd8c8d482694615c2346e47d3400ecf113c9142a` |
 
 合并检出将构建产物app.js恢复仓库换行约定，因此按最终工作树重建双包并重新完成源码字节/CRC/运行时SHA及包内bootstrap、doctor、网页、取消检查，上表为最终摘要。9094dd6已合并并推送dev/master；GitHub草稿ID464555506双包上传成功，远端size/digest与上表一致。既有v0.1.0—v0.1.6的Release ID和附件digest保持；latest仍为v0.1.6。草稿回执`.runtime/v0.1.7-draft-receipt.json`，正式发布待后续授权。
+
+2026-12-01用户随后明确授权“发布吧”。北京时间18:40:38正式发布同一Release并设为latest；通过tag入口及latest API回读确认draft=false、prerelease=false，正文与两附件size/digest均保持。Git fetch取得v0.1.7标签，提交为593e17b88553fc315229bb2116003cd3d175dfa9，与已验收草稿目标一致。正式回执`.runtime/v0.1.7-publish-receipt.json`，未重新上传附件或执行云端识别。
 
 ## 2026-12-01 已结束编辑会话的取消与ZIP更新
 
