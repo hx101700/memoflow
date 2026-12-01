@@ -19,8 +19,10 @@
 
 | 文件 | 字节 | 文件数 | SHA-256 |
 | --- | ---: | ---: | --- |
-| asr-transcription.zip | 70437733 | 57 | `e7c5de0cbd33725d8d93a767e9647589a18f49cfa6c48e0f29121078ff692143` |
-| asr-transcription-lite.zip | 419139 | 55 | `674e22db0bafc00df8bd27b9abf9d22af24149bb2f95238334d00789ad98bcef` |
+| asr-transcription.zip | 70437753 | 57 | `102a1226c86cd8763f1bb646b129321b6ee7a999e9d80d844a9c3dbf74d12ea3` |
+| asr-transcription-lite.zip | 419159 | 55 | `72eb88a486379117f62d7c7dcd8c8d482694615c2346e47d3400ecf113c9142a` |
+
+合并检出将构建产物app.js恢复仓库换行约定，因此按最终工作树重建双包并重新完成源码字节/CRC/运行时SHA及包内bootstrap、doctor、网页、取消检查，上表为最终摘要。9094dd6已合并并推送dev/master；GitHub草稿ID464555506双包上传成功，远端size/digest与上表一致。既有v0.1.0—v0.1.6的Release ID和附件digest保持；latest仍为v0.1.6。草稿回执`.runtime/v0.1.7-draft-receipt.json`，正式发布待后续授权。
 
 ## 2026-12-01 已结束编辑会话的取消与ZIP更新
 
