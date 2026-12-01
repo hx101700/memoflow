@@ -1,5 +1,157 @@
 # 验证记录
 
+## 2026-12-01 v0.1.7合并与发布准备
+
+版本通过npm version统一为0.1.7（根package/lock与BL运行包package/lock），BL固定2.14.0。用户已授权合并master和准备发布，本轮以GitHub草稿交付，未授权公开发布新版本。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 完整Python，显式MEMOFLOW_BL_CONTRACT_WORKSPACE指向BL2.14.0独立工作目录 | 最终613项通过277.994秒、无跳过；`.runtime/v0.1.7-final-python-recheck.log` |
+| 首轮失败与修正 | 613项中1项失败：一秒轮询期限内只有1次GET而测试要求至少2次。官方polling按剩余期限结束、不保证次数，故两种非终态超时用例改为至少读取1次，保留退出5、POST恰好1次、无结果文件断言；18项合约44.484秒通过后再跑最终全量。未改生产时间限制或增加重试 |
+| 前端 | Vue类型检查/构建、78项前端测试通过；`.runtime/v0.1.7-final-web.log` |
+| Edge | 整套5项中4项通过、配置页1项触发120秒总时限；原参数独立复跑该项55.261秒通过。保留两次日志，不将首次取消写成整套一次通过；本轮没有改浏览器测试时限或页面代码 |
+| 静态检查 | mypy36源文件、UML工具TypeScript、Skill格式、文档25份195个本地链接、Git差异检查通过 |
+| 双包 | 固定清单/源码/README字节/CRC/附带运行时SHA通过；分别解压后bootstrap复用、doctor、serve --review、版本0.1.7/HTTP200、取消及退出0通过；`.runtime/v0.1.7-package-check.json` |
+
+源码、格式与包检查均使用现有项目入口。本轮无真实云端ASR；此前11月30日的账号恢复实测继续保留其独立证据。UML图片沿用本轮各次改动后共享主题渲染与查看结果，没有因版本号变化重新绘制。
+
+`dist/release-v0.1.7/`：
+
+| 文件 | 字节 | 文件数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| asr-transcription.zip | 70437733 | 57 | `e7c5de0cbd33725d8d93a767e9647589a18f49cfa6c48e0f29121078ff692143` |
+| asr-transcription-lite.zip | 419139 | 55 | `674e22db0bafc00df8bd27b9abf9d22af24149bb2f95238334d00789ad98bcef` |
+
+## 2026-12-01 已结束编辑会话的取消与ZIP更新
+
+先运行新增的`test_cancel_finishes_an_already_closed_editor`，修复前确实在正常服务关闭后报“此编辑会话已结束或连接信息不可用”，日志`.runtime/cancel-update-20261201-before.log`。截图没有命令原始输出，不能断定现场退出原因；源码可复现路径与旧Skill的停止条件足以解释这一阻塞。
+
+取消连接失败且无原结果时，复用进程查询、交接读取和清理，为确定已结束的编辑服务完成本次取消；不扩展confirm。手动ZIP先核对新包，再用新入口及原工作目录环境收尾旧服务，成功后按现有方式替换安装。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 会话控制、回收、附件：`python -m unittest tests.test_session_control tests.test_recovery tests.test_initial_audio` | 38项通过，9.722秒；包含正常退出、到期后重开、死亡进程残留、活进程/未知状态、坏交接记录与重复取消 |
+| 直接相关回归：`tests.test_session_concurrency tests.test_session_handoff tests.test_web_startup tests.test_package` | 46项通过，21.275秒 |
+| `python -m mypy skills/asr-transcription/scripts/asr_runtime` | 31源文件通过 |
+| 包内入口 | 新包暂存入口用现有Python取消已结束会话两次；随后新serve --review页面HTTP200、初值开启、编号不同，取消后进程退出0；无job与云调用 |
+| 双包 | 固定文件集、源码/README逐字、CRC与官方运行时SHA通过；前端无改动，沿用上一批实际Edge回听预选检查 |
+| 文档与UML | Skill格式通过，25份文档194个本地链接通过；图03/09用共享主题渲染并查看，SVG文字边界检查通过，源码diff检查通过 |
+
+命令日志在`.runtime/cancel-update-20261201-*`，包内检查脚本`.runtime/check_cancel_update_package.py`；候选位于`dist/cancel-update-20261201/`，版本保持0.1.6、BL2.14.0。首次运行包检查脚本时缺少仓库导入路径，修正测试脚本后完成上述检查；未因此改动生产代码。未推送发布或替换用户安装。
+
+| 文件 | 字节 | 文件数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| asr-transcription.zip | 70437734 | 57 | `3c8278adc663d89f3cefafcf62642aa7169e4e0c1c4bdb88cbac83380408f071` |
+| asr-transcription-lite.zip | 419140 | 55 | `c1dad4ca349e154c94784a01b446a689063ee68bf70a497c7549ae8088b93802` |
+
+## 2026-12-01 对话校验要求预选回听
+
+用户截图只证明对话提出“需要校验”而页面开关关闭，没有启动命令或发行清单，不能断定现场原因。本轮读CLI、Session和前端初值处理，复用既有serve --review，将该用户表达及准备期间保留要求明确写入Skill与usage。未新增偏好存储、语义解析器或前后端协议；现有图03的开页前要求→参数→初值→用户最终设置关系仍适用。
+
+- `.venv/Scripts/python.exe -X utf8 -m unittest tests.test_initial_audio`：9项通过，3.760秒；日志`.runtime/review-intent-20261201-python.log`。
+- 私有Node运行`node_modules/tsx/dist/cli.mjs --test --test-name-pattern='附件 recording.wav' tests/test_browser.ts`：1项Edge测试通过，6.134秒；覆盖回听初值开启、预览刷新、返回关闭、最终任务关闭，日志`.runtime/review-intent-20261201-browser.log`。
+- Skill quick_validate通过；文档检查25份193个本地链接通过。
+- 独立Agent只读推演4种用户请求：有附件并要求校验→serve带audio/review；无可读路径但要求校验→serve带review；明确不要校验→省略review；已有JSON_READY任务→review原job。均选择预期入口；这是指令路由推演，不等于真实Codex用户对话验收。
+- 两包固定文件集、源码/README字节一致、CRC与附带运行时SHA核对通过，未触发安装或云端转写。版本保持0.1.6，BL2.14.0；本轮未推送发布、未替换用户已安装副本。
+
+候选位于`dist/review-intent-20261201/`：
+
+| 文件 | 字节 | 文件数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| asr-transcription.zip | 70436985 | 57 | `1ff12c0376b29c9e6fdb7cc252c0607a3ba173f76e366549a81c677f1596e070` |
+| asr-transcription-lite.zip | 418391 | 55 | `29695fc9b610886139ec787c360652789595404c5be8ece456f19ea5a8f9848e` |
+
+## 2026-11-30 自动账号授权恢复与同工单续转
+
+用户明确要求自动修复后自动再次提交，覆盖此前失败一律停止的规则，但只对当前账号模式首次HTTP401/InvalidApiKey开放一次例外。执行占用、job_id、已确认配置和结果位置保持；首次错误在清Key前保存到auth_recovery_error，随后复用BL config set、auth login和auth status，成功后原进程自动再次识别。第二次失败直接停止，没有通用重试器或新状态文件。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 单元及原生命令 | 新增7个转写、5个登录用例，覆盖成功续转、上限、其他错误/模式不恢复、记录失败、权限/清Key失败、未保存模型Key、原文件变动、mono复用、stdout单JSON/stderr进度。实际BL2.14.0清空合成Profile的api_key，其余合成配置和.env保持；在官方登录前由替身停止 |
+| 定向回归 | 转写/bailian/中文CLI回执73项通过16.739秒；追加console_login共77项通过18.828秒，均本机合成数据 |
+| 完整Python | MEMOFLOW_BL_CONTRACT_WORKSPACE=.runtime/bl-2.14.0-workspace；unittest discover -s tests -t . -q共609项通过187.562秒，无跳过。日志.runtime/auth-recovery-20261130-python-full.log；mypy36源文件通过 |
+| 最后错误文字 | BL等待中断与结果解析器仅说明各自结果，不再笼统声称整条任务未重试。全量之后仅结果解析尾句精简，转写/交付63项通过19.193秒（.runtime/auth-recovery-20261130-result-check.log），没有改变解析逻辑 |
+| 真实自动恢复 | .runtime/auth_recovery_live_20261130.py在全新隔离Profile放入无效合成Key，使用此前已下载的阿里云公开6.228秒样例；复用已安装2.14.0 Node/BL入口，其余准备、清Key、登录、上传、识别、解析和三格式生成走生产函数。首次真实401触发官方系统浏览器；用户完成授权后，没有新聊天消息或新命令，原进程自动继续，最终JSON_READY、documents_ready=true、COMPLETE，job_count=1，auth_recovery_error保留401/InvalidApiKey |
+| 真实测试范围 | 二进制定位通过测试替身复用现有安装，未在此专用目录重新下载安装环境；不改正常测试工作区的有效凭据，不使用客户录音。用户在真实浏览器完成官方授权，没有模拟授权回调。恢复记录/结果/凭据仅在忽略的.runtime，未写入Git或ZIP |
+| 文档与图 | Skill、usage/errors/model、开发说明及双语AGENTS/README同步新规则，正常首次login与执行中的自动恢复分开。01c/04/05/07/08按既有主题重新渲染，字段、方法及phase对照代码；Skill校验、25文档链接检查、diff检查通过 |
+| 双包 | 源码、README、CRC、固定清单与官方运行时SHA一致；包内bootstrap/doctor、--review初值、首页200、取消和退出0通过。最后结果提示文字修订后重新打包/核对字节。截图与前端代码未因本功能改变，沿用此前实际前端/Edge验证 |
+
+最终本地候选（MemoFlow仍0.1.6，BL2.14.0，未发布）：
+
+| 文件（dist/bl-2.14.0-review-20261129/） | 文件数 | 字节数 | SHA-256 |
+| --- | --- | --- | --- |
+| asr-transcription.zip | 57 | 70436815 | `6c7a07371bc1399c44d4b0c47d30aefd7da1de55cb95c94041442c26af122cf1` |
+| asr-transcription-lite.zip | 55 | 418221 | `90647baef0cd3944fd1fa048c5b64946ee7b24b95dda354c5c5a456586dcf2a5` |
+
+来源：.runtime/auth-recovery-20261130-packages-final.json；包内运行证据auth-recovery-20261130-packages.json记录前一份仅提示文字不同的候选。历史批次的不重传说明保留当时事实，本节为用户后续明确选择的唯一例外。没有推送、合并或替换公开Release。
+
+## 2026-11-30 流程复核、回听预选与真实账号模式对照
+
+全文对照现行Skill、usage/errors、DEVELOPMENT、UML索引与13份图稿及相应实现。修正模型不匹配时指回已结束页面、部分导出额外询问来源、图02无条件锁、图06缺少旧页关闭后重开、图09环境失败仍继续/重复准备、README回听前先生成稿件等表述；不新增运行防御层。图05重复回读图注删除，UML索引回听段缩短。用户确认新增功能仅覆盖开页前已要求回听，serve --review及initial_review_enabled落地；实际用户选择优先于初值。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 回听预选 | Python定向56项通过10.993秒；新增用例先失败，修复后真实CLI默认false/指定true、用户关闭、预览刷新及交接正确。前端78项、Vue类型/构建、mypy36源文件通过 |
+| 最终Python全量 | MEMOFLOW_BL_CONTRACT_WORKSPACE=.runtime/bl-2.14.0-workspace；unittest discover -s tests -t . -q共597项通过1005.643秒，无跳过，日志.runtime/workflow-audit-20261130-python-full.log。此耗时是本次测试运行记录，不作为产品性能结论 |
+| Edge | 5项通过70.5306614秒；已有附件场景增加开页回听预选、预览恢复、用户关闭及最终任务false断言，其他工单/回听流程保持；.runtime/initial-review-20261130-browser.log |
+| 文档与图 | Skill格式、文档链接及diff检查通过；01A/01B/02/03/05/06/07/09按受管主题重渲染，README双语默认/深色共四图10节点11边、无越界，已查看中文图。历史日志保留 |
+| 截图 | 当前前端配置/预览两图用明确的虚构演示数据，回听预选打开、预览已开启、2小时加粗；无Key输入、无水平溢出，服务取消退出0。直接覆盖transcription-page.png和transcription-preview.png，回听图此前也已更新，双语README继续共用 |
+| 账号模式真实对照 | 本机原测试区无真实凭据，用户完成BL官方登录后configured/console_configured为true。使用官方HTTP文档公开wav（6.228125秒、199378字节、单声道16kHz），同一BL Profile、console环境不注入.env Key；BL2.10.1显式DashScope、2.14.0显式DashScope、2.14.0保留Profile三次均退出0并产生可解析的一句JSON。三份正文非逐字相同，本轮验证鉴权和结构，不评判识别准确率或宣称版本等效 |
+| MemoFlow真实调用 | 使用同一有效账号模式凭据及公开样例，当前asr.py transcribe执行一次，返回auth_mode=console、JSON_READY、documents_ready=true、delivery=COMPLETE；未重传该成功任务 |
+| 无效凭据对照 | 独立配置仅写合成无效Key，本地auth status仍提供api_key对象，按生产解析显示已配置；真实调用返回HTTP401/InvalidApiKey，无结果文件。初次诊断脚本因尚未创建工作目录停在无效凭据分支之前，随后只执行该分支，未重复成功转写 |
+| 凭据解释与限制 | 账号模式不读.env的两项直接回归通过；用户随后说明云端旧Key被删除、旧机未重新授权，与本地旧Key仍存在但服务拒绝相符。尚未读取或操作旧机配置，不能将新旧CLI都成功推断为所有账号均无问题。保留原鉴权路径，仅补按认证来源恢复指引，无每次更新强制登录、自动清凭据或自动重传 |
+| 双包 | 包内代码/README逐字、CRC、固定清单与运行时SHA通过；解压后bootstrap复用、doctor、serve --review初值、首页200、取消正常退出均通过。最后仅两处控件位置文案修订后重建并复核字节，代码与启动验证版本相同 |
+
+真实调用来源为[官方HTTP API公开样例](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-filetrans-http-api)。未使用客户录音，未将Key、登录链接、Profile内容、识别正文或请求编号写入Git；原始证据和凭据保存在忽略的.runtime。固定DashScope与Profile端点均成功，端点差异不是本次已证实故障，未据此增加端点迁移补丁。
+
+本地最终包（仍为MemoFlow0.1.6待验收构建，BL2.14.0，未发布）：
+
+| 文件（dist/bl-2.14.0-review-20261129/） | 文件数 | 字节数 | SHA-256 |
+| --- | --- | --- | --- |
+| asr-transcription.zip | 57 | 70433915 | `d666050f28876fd7fade7f45f9e0830b781503f4d994898950a88fae9f5c50e3` |
+| asr-transcription-lite.zip | 55 | 415321 | `62fcd00e0b8e9a948aa6bbaa28a8ecc0702bc6bd283b8087dfb0fbac9f6f7292` |
+
+证据：.runtime/workflow-audit-20261130-packages.json及package-smoke.json；截图报告来自capture-readme-pages-20261130.cjs。没有新的提交、推送或Release替换。
+
+## 2026-11-30 预览文案确认
+
+按用户指定文案，将回听说明改为“已开启，转写完成后将打开回听校对页”，有效期文字保持原句，仅“2 小时”使用原生strong加粗，英文同步。没有新增CSS、状态或业务步骤。Vue类型/构建、77项前端通过；实际Edge确认两种语言的文字、strong内容及字重，更新当前合成演示页截图。两包重新构建，源码逐字一致及CRC通过，运行时归档仍由构建器验证SHA。
+
+当前交付目录仍为dist/bl-2.14.0-review-20261129：完整包70433307字节、57文件、SHA-256 `9c14082376eb8fadc8ee7af608966241cb100ef7e930c8d892b7cd33b03ee644`；轻量包414713字节、55文件、SHA-256 `17e221832cdb83c649e8673354c04b17e3a16b4569ff23a42fd9e238ef41d7cb`。证据.runtime/preview-copy-20261130-packages.json。后端及Skill流程保持，本次不重复之前全量Python及完整浏览器回归。
+
+## 2026-11-30 客户分享证据与中文结尾路径
+
+客户提供的分享中可提取195条消息，其中63条工具结果为平台隐藏占位。首次可见命令已经是普通serve，没有no-browser；随后给出的本机URL端口为9235。手工PowerShell启动后用户完成预览；在自行执行的确认脚本中，ConvertFrom-Json明确报无法识别的转义序列，回执中文路径乱码、反斜杠结构被破坏。后续同一任务的用户粘贴回执为JSON_READY、result_received、documents_ready=true，三格式均READY且delivery=COMPLETE。浏览器连接检查的原始工具输出不可见，不能据此确定具体沙箱/网络策略；也不能称现场使用了Python父进程的UnicodeDecodeError。
+
+用纯合成目录名验证旧ensure_ascii=False字节在CP936错误解码后可出现Invalid \\escape；将既有真实入口测试目录改为含中文结尾、空格和括号的样本。执行`python -X utf8 -m unittest tests.test_cli_receipt_encoding -v`，2项通过2.578秒；覆盖CP936读取、Windows PowerShell5.1解析、持久回执一致及重复确认仅一个未执行任务。日志.runtime/customer-encoding-regression-20261130.log。生产代码未变，已交付双包无需重建；没有重新云端转写，也没有补造工具错误码。分享原文及解析数据只存.runtime，开发记录不包含客户录音名称、私人路径、任务编号或分享链接。
+
+## 2026-11-29 BL2.14.0、中文回执与现行流程收敛
+
+用户要求修复bad port测试、同步最新官方BL、全量测试后交付本地双包，后续追加现行旧逻辑审查、预览回听说明及中文路径修复。开发基线21fd7ce，项目版本保持0.1.6；没有本轮推送/发布操作。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 上游与独立安装 | GitHub/npm最新正式2.14.0，固定5ef7a89adc4437aac7c8cf122428f0148c59973b；六版29条及44个消费路径见BL_COMPATIBILITY。独立.runtime/bl-2.14.0-workspace解压已校验官方Python3.12.10/Node24.21.0归档、创建新venv、联网npm安装；bootstrap installed/doctor issues=[] |
+| 测试端口 | 两项回归在旧选择方式失败，修复后连同BL2.10.5识别/上传共22项通过（42.773秒）；最终全量使用2.14.0。识别/上传共用系统分配端口并跳过Fetch禁止列表，实际绑定错误直接返回；另以合成失败验证报告包含实际端口 |
+| 最新错误格式 | 真实BL2.14.0对HTTP200+success:false的snake/camel错误字段均返回退出1、保留http_status200/免费额度错误码/消息/requestId，只一次POST；原Python错误解析保持 |
+| 登录时序 | 首次全量592项有1错误：callback_status未写。3次隔离复现均CLI退出0且两凭据完整，证据.runtime/bl-2.14.0-login-order-before.log。官方允许opener pending时完成登录；测试改为记录回调发起、保留opener仅响应结束才完成，继续核对完整URL一次、凭据及独立status。4项定向通过；不再声称模拟浏览器在CLI退出前收到HTTP200 |
+| 中文回执 | 真实confirm在中文/空格/括号工作区先完成交接，默认CP936父进程解码UTF8失败；PowerShell5.1 CP936路径乱码。ASCII转义修正后两项真实回归通过，重复confirm同一job且无execution。6模块定向77项通过30.905秒，证据.runtime/receipt-encoding-audit/。无现场原始异常，不断言这是用户现场唯一根因 |
+| 最终Python | 使用MEMOFLOW_BL_CONTRACT_WORKSPACE=.runtime/bl-2.14.0-workspace，unittest discover -s tests -t . -q：595项通过175.005秒、无跳过；.runtime/bl-2.14.0-all-final.log。包含2项编码、1项恢复、2项端口与新增错误格式回归 |
+| 类型与前端 | mypy36源文件通过；npm run check:web/build:web通过；77项前端通过。预览说明复用既有Descriptions行和配置快照，新增双语文案无新CSS或状态 |
+| 最终Edge | npm run test:browser：5项通过64.844155秒，.runtime/bl-2.14.0-browser-final.log。覆盖回听启用的中英文预览、刷新及原有编辑/交接/回听/导出；ASCII回执加入后曾有2项测试按原始JSON字符串匹配中文，现统一JSON.parse成功/错误回执并在close后读完整管道，最终通过 |
+| 现行遗留审查 | 运行链、Skill、说明与13份UML全文对照。移除旧delivery扫描/候选判断（2用例先失败，整套恢复13项通过）；泛称重导统一review，坏稿复用_load_draft现有校验，不另设检查层。更新等待/草稿版本/开页/转码条件说明及postinstall注释，R08/R09保持 |
+| 图与文档 | 03/04/05/06/10通过受管脚本及原theme渲染；预览实际Edge截图已查看。Skill quick_validate、check_docs与git diff --check通过，未改历史日志为新事实 |
+| 最终双包 | 当前源码/README逐字比对、固定文件集、CRC、manifest及官方运行时SHA通过；分别解压到.runtime/bl-2.14.0-package-smoke-final/{lite,full}，以各自入口bootstrap复用独立环境、doctor、serve首页HTTP200/版本显示、cancel回执及进程退出0均通过；.runtime/bl-2.14.0-package-final-evidence.json |
+
+最终本地包：
+
+| 文件（dist/bl-2.14.0-review-20261129/） | 文件数 | 字节数 | SHA-256 |
+| --- | --- | --- | --- |
+| asr-transcription.zip | 57 | 70433272 | `58d8a11e0ef122454cc21dda6a18c2ff190e6c8b14488f273d0cab08190c5143` |
+| asr-transcription-lite.zip | 55 | 414678 | `7f300480a6b1cd98d48342e8edaf024ca76c493f5bd14a24c0e58a1cf4498075` |
+
+两包MemoFlow清单版本为0.1.6、BL固定2.14.0，属于本地待验收构建；公开Release及用户安装未替换。旧候选已在同一交付目录替换，开发文档/AGENTS/UML/测试/运行数据不入包。测试使用本机合成数据及模拟回调，没有真实云端识别、用户授权或Office逐页视觉验收。
+
 ## 2026-11-24 bad port官方依据与本机对照
 
 按用户要求搜索[WHATWG Fetch端口规则](https://fetch.spec.whatwg.org/#port-blocking)，确认HTTP(S)目的端口命中bad port列表时返回网络错误。当前私有Node为24.21.0、内置Undici为7.29.1；直接读取其内置实现确认requestBadPort检查badPortsSet，命中后makeNetworkError("bad port")。

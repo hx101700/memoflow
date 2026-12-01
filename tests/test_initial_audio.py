@@ -18,9 +18,9 @@ from tests.test_session import WebFixture
 
 
 class InitialAudioTests(WebFixture):
-    def session(self, audio: Path | None = None) -> Session:
+    def session(self, audio: Path | None = None, *, review_enabled: bool = False) -> Session:
         """创建可在测试结束时释放的附件配置会话。"""
-        session = Session(self.runtime, audio=audio)
+        session = Session(self.runtime, audio=audio, review_enabled=review_enabled)
         self.addCleanup(session.cleanup)
         return session
 
@@ -36,6 +36,20 @@ class InitialAudioTests(WebFixture):
         description = self.session().description()
         self.assertIsNone(description["audio"])
         self.assertIsNone(description["audio_error"])
+        self.assertFalse(description["initial_review_enabled"])
+
+    def test_initial_review_can_be_disabled_before_preview_and_handoff(self):
+        """验证回听初值不覆盖用户关闭后的预览快照和确认配置。"""
+        session = self.session(self.audio, review_enabled=True)
+        self.assertTrue(session.description()["initial_review_enabled"])
+        preview = session.validate({**self.form(session), "review_enabled": False})
+        session.preview_ready(preview["validation_id"])
+        description = session.description()
+        self.assertTrue(description["initial_review_enabled"])
+        self.assertFalse(description["preview"]["configuration"]["review_enabled"])
+        receipt = session.confirm()
+        config = json.loads(Path(receipt["config_path"]).read_bytes())
+        self.assertFalse(config["review_enabled"])
 
     def test_attachment_is_registered_before_media_validation(self):
         """验证开页只登记原文件，预览时才探测媒体和完整摘要。"""
@@ -108,15 +122,25 @@ class InitialAudioTests(WebFixture):
             result = main(["--workspace", str(self.runtime.workspace), "serve", "--no-browser", "--audio", str(self.audio)])
         self.assertEqual(result, 0)
         self.assertEqual(serve.call_args.args[0].workspace, self.runtime.workspace)
-        self.assertEqual(serve.call_args.kwargs, {"port": 0, "open_browser": False, "audio": self.audio})
+        self.assertEqual(serve.call_args.kwargs, {"port": 0, "open_browser": False, "audio": self.audio,
+                                                "review_enabled": False})
 
     def test_real_cli_opens_page_with_spaced_unicode_attachment(self):
-        """验证实际CLI服务回传附件及同一选择编号，取消后正常退出。"""
+        """验证实际CLI服务回传附件及默认关闭的回听初值。"""
+        self.assert_cli_initial_values(review_enabled=False)
+
+    def test_real_cli_review_flag_sets_initial_page_value(self):
+        """验证实际CLI的review参数经过服务端传到页面初值。"""
+        self.assert_cli_initial_values(review_enabled=True)
+
+    def assert_cli_initial_values(self, *, review_enabled: bool) -> None:
+        """启动实际CLI，核对两次会话响应的初值与录音，取消后等待退出。"""
         attachment = self.audio.parent / "会议 [复盘] 录音.wav"
         attachment.write_bytes(self.audio.read_bytes())
         process = subprocess.Popen(
             [sys.executable, "-B", "-X", "utf8", str(SKILL_ROOT / "scripts/asr.py"),
-             "--workspace", str(self.runtime.workspace), "serve", "--no-browser", "--audio", str(attachment)],
+             "--workspace", str(self.runtime.workspace), "serve", "--no-browser", "--audio", str(attachment),
+             *(["--review"] if review_enabled else [])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         )
         receipt = None
@@ -140,6 +164,8 @@ class InitialAudioTests(WebFixture):
                 connection.close()
             self.assertEqual(descriptions[0]["audio"]["path"], str(attachment))
             self.assertEqual(descriptions[0]["audio"], descriptions[1]["audio"])
+            for description in descriptions:
+                self.assertIs(description["initial_review_enabled"], review_enabled)
             self.assertEqual(descriptions[0]["phase"], "editing")
             self.assertIsNone(descriptions[0]["audio_error"])
             self.assertIsNone(descriptions[0]["preview"])

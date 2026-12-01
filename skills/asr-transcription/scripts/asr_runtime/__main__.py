@@ -16,7 +16,7 @@ from .utils.bailian import BailianFailure, console_status, login_console
 
 def main(argv: list[str] | None = None) -> int:
     """在指定工作区分派Skill命令，输出JSON回执与进程退出码。"""
-    # Windows重定向输出时也保持UTF-8，使Codex和JSON解析器正确读取中文。
+    # 标准流保持UTF-8；公共JSON使用ASCII转义，避免外层按Windows代码页解码时损坏中文。
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     serve_parser.add_argument("--port", type=int, default=0, help="本机网页端口，默认自动选择")
     serve_parser.add_argument("--no-browser", action="store_true", help="不自动打开系统浏览器")
     serve_parser.add_argument("--audio", type=Path, help="带入网页的录音绝对路径，可在页面更换")
+    serve_parser.add_argument("--review", dest="review_enabled", action="store_true", help="默认勾选转写后回听校对，可在页面关闭")
     review_parser = commands.add_parser("review", help="打开已完成任务的人工回听校验页面")
     review_parser.add_argument("--job", required=True, help="已有转写任务编号")
     review_parser.add_argument("--port", type=int, default=0)
@@ -50,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         with python_temporary_directory(runtime) if args.command in ("serve", "review", "transcribe", "export") else nullcontext():
             if args.command == "serve":
                 from .web import serve
-                serve(runtime, port=args.port, open_browser=not args.no_browser, audio=args.audio)
+                serve(runtime, port=args.port, open_browser=not args.no_browser, audio=args.audio,
+                      review_enabled=args.review_enabled)
                 return 0
             if args.command == "review":
                 from .review_web import serve_review
@@ -83,12 +85,12 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 report = actions[args.command](runtime)
     except BailianFailure as exc:
-        print(json.dumps({"status": "STOPPED", "error": exc.report}, ensure_ascii=False))
+        print(json.dumps({"status": "STOPPED", "error": exc.report}, ensure_ascii=True))
         return 1
     except (SetupError, OSError, ValueError, KeyError) as exc:
-        print(json.dumps({"status": "failed", "message": str(exc)}, ensure_ascii=False))
+        print(json.dumps({"status": "failed", "message": str(exc)}, ensure_ascii=True))
         return 1
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps(report, ensure_ascii=True, indent=2))
     return 1 if (report.get("issues") or report.get("record_error") or report.get("configured") is False
                  or report.get("status") in ("STOPPED", "OUTCOME_UNKNOWN")
                  or ("delivery" in report and report.get("documents_ready") is False)) else 0

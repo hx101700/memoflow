@@ -12,7 +12,7 @@ from asr_runtime.__main__ import main
 from asr_runtime.application.recovery import recover_workspace
 from asr_runtime.application.session import Session
 from asr_runtime.utils.environment import SetupError
-from asr_runtime.utils.session_files import read_receipt, session_directory
+from asr_runtime.utils.session_files import read_receipt, session_directory, write_connection
 from asr_runtime.web import control_session, create_server
 from tests.test_session import WebFixture
 
@@ -157,12 +157,71 @@ class SessionControlTests(WebFixture):
                          {"state": "handed_off", "receipt": receipt})
         self.assertFalse((session_directory(self.runtime, self.session.session_id) / "cancelled.json").exists())
 
-    def test_stopped_service_alone_is_not_a_cancellation_receipt(self):
-        """验证没有取消记录的旧服务停止后，入口如实报告无法核实。"""
+    def test_cancel_finishes_an_already_closed_editor(self):
+        """验证旧服务正常退出后，取消可收尾并供后续更新使用。"""
         self.server.shutdown()
         self.thread.join(timeout=5)
-        with self.assertRaisesRegex(SetupError, "连接信息不可用"):
+        with self.assertRaises(SetupError):
+            control_session(self.runtime, self.session.session_id, "confirm")
+        result = control_session(self.runtime, self.session.session_id, "cancel")
+        self.assertEqual(result["state"], "cancelled")
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(control_session(self.runtime, self.session.session_id, "cancel")["state"], "cancelled")
+        self.assertTrue(self.audio.exists())
+        self.assertFalse(self.runtime.path(".state/jobs").exists())
+
+    def test_cancel_after_expiry_can_continue_to_a_new_page(self):
+        """验证到期退出后的编辑会话可取消收尾，随后正常建立新页面。"""
+        self.now[0] += 7200
+        self.server.expire_session()
+        self.thread.join(timeout=5)
+        result = control_session(self.runtime, self.session.session_id, "cancel")
+        self.assertEqual(result["state"], "cancelled")
+        next_server = create_server(self.runtime, review_enabled=True)
+        try:
+            self.assertNotEqual(next_server.session.session_id, self.session.session_id)
+            self.assertTrue(next_server.session.description()["initial_review_enabled"])
+        finally:
+            next_server.server_close()
+
+    def test_cancel_dead_service_cleans_only_its_session(self):
+        """验证强制退出遗留的连接可收尾，正式凭据和原录音保留。"""
+        self.server.shutdown()
+        self.thread.join(timeout=5)
+        write_connection(self.runtime, self.session.session_id, self.server.server_port, "synthetic", self.session.deadline)
+        directory = session_directory(self.runtime, self.session.session_id)
+        (directory / ".tmp_example").write_text("temporary key", encoding="utf-8")
+        key = self.runtime.path(".env")
+        key.write_text("DASHSCOPE_API_KEY=synthetic", encoding="utf-8")
+        with patch("asr_runtime.application.recovery.process_is_running", return_value=False):
+            result = control_session(self.runtime, self.session.session_id, "cancel")
+        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual([path.name for path in directory.iterdir()], ["cancelled.json"])
+        self.assertTrue(key.exists())
+        self.assertTrue(self.audio.exists())
+
+    def test_unreachable_live_or_unknown_service_is_not_cancelled(self):
+        """验证HTTP失败不能代替服务退出证据。"""
+        directory = session_directory(self.runtime, self.session.session_id)
+        for state in (True, None):
+            with self.subTest(state=state), \
+                 patch("asr_runtime.web.http.client.HTTPConnection.request", side_effect=ConnectionRefusedError), \
+                 patch("asr_runtime.application.recovery.process_is_running", return_value=state):
+                with self.assertRaises(SetupError):
+                    control_session(self.runtime, self.session.session_id, "cancel")
+            self.assertFalse((directory / "cancelled.json").exists())
+            self.assertTrue((directory / "connection.json").exists())
+
+    def test_unreadable_handoff_is_preserved_on_cancel(self):
+        """验证交接记录损坏时保留证据，不能补写取消覆盖未知任务。"""
+        directory = session_directory(self.runtime, self.session.session_id)
+        receipt_path = directory / "receipt.json"
+        receipt_path.write_text("broken", encoding="utf-8")
+        with self.assertRaisesRegex(SetupError, "交接回执"):
             control_session(self.runtime, self.session.session_id, "cancel")
+        self.assertEqual(receipt_path.read_text(encoding="utf-8"), "broken")
+        self.assertFalse((directory / "cancelled.json").exists())
+        receipt_path.unlink()
 
     def test_lost_cancel_response_recovers_the_same_result(self):
         """验证取消已经生效但HTTP响应中断时仍能取得同一结果。"""

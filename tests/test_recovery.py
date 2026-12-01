@@ -73,7 +73,7 @@ class RecoveryTests(WebFixture):
         self.assertEqual(self.recover(now=7199)["removed_items"], 0)
 
     def test_committed_job_keeps_audio_receipt_and_formal_outputs(self):
-        """验证交接任务只清理进程临时文件，保留所有正式数据。"""
+        """验证只清理现行进程暂存，保留正式数据和历史导出记录。"""
         session, directory, config = self.committed_job()
         job = self.runtime.path(f'.state/jobs/{config["job_id"]}')
         documents = Path(config["document_directory"])
@@ -82,8 +82,11 @@ class RecoveryTests(WebFixture):
         result.mkdir(parents=True)
         execution = job / "execution"
         execution.mkdir()
+        delivery = job / "delivery"
+        delivery.mkdir()
         keep = [Path(config["audio"]["path"]), directory / "receipt.json", job / "config.json", job / "config.sha256"]
         for path in (execution / "mono.flac", execution / "status.json", result / "transcription.json",
+                     delivery / "status.json", delivery / f"status.json.pid-{DEAD_PID}-example.tmp",
                      *(documents / f"transcription.{suffix}" for suffix in ("docx", "xlsx", "md"))):
             path.write_bytes(b"preserve task data")
             keep.append(path)
@@ -126,6 +129,27 @@ class RecoveryTests(WebFixture):
         self.assertFalse(candidate.exists())
         self.assertFalse(directory.exists())
         self.assertTrue(self.audio.exists())
+
+    def test_unpublished_candidate_cleanup_preserves_legacy_delivery(self):
+        """验证旧导出目录不参与候选状态判断，且其文件不会被回收。"""
+        session, _, directory = self.expired_session()
+        job_id = "d" * 32
+        candidate = self.runtime.path(f".state/jobs/{job_id}")
+        delivery = candidate / "delivery"
+        delivery.mkdir(parents=True)
+        old_record = delivery / f"status.json.pid-{DEAD_PID}-example.tmp"
+        old_record.write_bytes(b"preserve old delivery record")
+        temporary = candidate / "config.json.tmp"
+        temporary.write_bytes(b"unpublished configuration")
+        write_receipt(self.runtime, session.session_id, {
+            "ok": True, "session_id": session.session_id, "job_id": job_id,
+            "config_path": str(candidate / "config.json"), "auth_mode": "console",
+            "json_directory": "", "document_directory": "", "execution_started": False,
+        })
+        self.assertEqual(self.recover()["warnings"], [])
+        self.assertFalse(temporary.exists())
+        self.assertFalse(directory.exists())
+        self.assertEqual(old_record.read_bytes(), b"preserve old delivery record")
 
     def test_legacy_unknown_files_and_unreadable_metadata_are_preserved(self):
         """验证缺少归属依据的历史文件得到保留和明确提示。"""

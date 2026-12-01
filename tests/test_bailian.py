@@ -6,13 +6,14 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
 from asr_runtime import BAILIAN_VERSION, MODEL
 from asr_runtime.utils.auth import read_api_key
 from asr_runtime.utils.bailian import BailianFailure, PreparedCommand, check_command_length, check_recognition_command, console_status, explain_cli_error, login_console, prepare_command, redact_message, run_recognition
 from asr_runtime.utils.environment import SetupError, find_node
-from asr_runtime.utils.bailian import bl_command
+from asr_runtime.utils.bailian import _run_bl, bl_command
 from tests.support import RuntimeTestCase, CONTRACT_BL_ENTRY, contract_runtime
 
 
@@ -369,7 +370,8 @@ class BailianTests(RuntimeTestCase):
     def test_successful_login_process_still_checks_public_status(self):
         """验证登录进程成功后仍检查公开状态。"""
         self.process.communicate.return_value = (json.dumps({"authenticated": False}), "")
-        with patch("asr_runtime.utils.bailian.check_login_execution_context"):
+        output = io.StringIO()
+        with patch("asr_runtime.utils.bailian.check_login_execution_context"), redirect_stdout(output):
             report = login_console(self.runtime)
         self.assertFalse(report["configured"])
         self.assertEqual(self.popen.call_count, 2)
@@ -380,6 +382,62 @@ class BailianTests(RuntimeTestCase):
         self.assertEqual(second.args[0][2:4], ("auth", "status"))
         self.assertNotIn("DASHSCOPE_API_KEY", first.kwargs["env"])
         self.assertIsNone(self.process.communicate.call_args_list[0].kwargs["timeout"])
+        self.assertEqual(json.loads(output.getvalue())["status"], "WAITING_FOR_LOGIN")
+        self.assertIn("回到Codex", json.loads(output.getvalue())["message"])
+
+    def test_recovery_login_clears_model_key_before_login_and_uses_supplied_progress_stream(self):
+        """验证按原生命令清Key、登录和查状态，续转提示仅写入指定流。"""
+        self.process.communicate.side_effect = [
+            (None, ""), (None, ""), (json.dumps({"api_key": {"masked": "synthetic"}}), ""),
+        ]
+        output, progress = io.StringIO(), io.StringIO()
+        with patch("asr_runtime.utils.bailian.check_login_execution_context") as permission, redirect_stdout(output):
+            report = login_console(self.runtime, reset_model_key=True, progress_stream=progress)
+        permission.assert_called_once()
+        self.assertTrue(report["configured"])
+        self.assertEqual(self.popen.call_count, 3)
+        clear, login, status = self.popen.call_args_list
+        self.assertEqual(clear.args[0][2:], ("config", "set", "--config", "default", "--key", "api_key",
+                                             "--value=", "--output", "json", "--quiet"))
+        self.assertEqual(login.args[0][2:4], ("auth", "login"))
+        self.assertEqual(status.args[0][2:4], ("auth", "status"))
+        self.assertEqual(clear.kwargs["env"]["BAILIAN_CONFIG_DIR"], str(self.runtime.path(".state/bailian")))
+        self.assertNotIn("DASHSCOPE_API_KEY", clear.kwargs["env"])
+        self.assertEqual(output.getvalue(), "")
+        self.assertTrue(progress.getvalue().isascii())
+        self.assertIn("自动继续", json.loads(progress.getvalue())["message"])
+        self.assertNotIn("回到Codex", json.loads(progress.getvalue())["message"])
+        self.assertEqual(read_api_key(self.runtime), self.key)
+
+    def test_recovery_login_checks_desktop_permission_before_clearing_key(self):
+        """验证桌面权限不足时不启动清Key、登录或状态查询。"""
+        with patch("asr_runtime.utils.bailian.check_login_execution_context", side_effect=SetupError("合成权限不足")), \
+                self.assertRaisesRegex(SetupError, "权限不足"):
+            login_console(self.runtime, reset_model_key=True, progress_stream=io.StringIO())
+        self.popen.assert_not_called()
+
+    def test_failed_model_key_clear_stops_before_browser_login(self):
+        """验证原生清Key失败原样报错，且不发出授权等待提示或继续登录。"""
+        self.process.returncode = 1
+        self.process.communicate.return_value = (None, '{"error":{"message":"synthetic config failure"}}')
+        progress = io.StringIO()
+        with patch("asr_runtime.utils.bailian.check_login_execution_context"), self.assertRaises(BailianFailure):
+            login_console(self.runtime, reset_model_key=True, progress_stream=progress)
+        self.popen.assert_called_once()
+        self.assertEqual(self.popen.call_args.args[0][2:4], ("config", "set"))
+        self.assertEqual(progress.getvalue(), "")
+
+    def test_recovery_browser_login_failure_does_not_query_status(self):
+        """验证清Key成功但官方登录失败时，不再查状态或重启登录。"""
+        cleared = Mock(returncode=0)
+        cleared.communicate.return_value = (None, "")
+        self.process.returncode = 6
+        self.process.communicate.return_value = (None, '{"error":{"message":"synthetic login failure"}}')
+        self.popen.side_effect = [cleared, self.process]
+        with patch("asr_runtime.utils.bailian.check_login_execution_context"), self.assertRaises(BailianFailure):
+            login_console(self.runtime, reset_model_key=True, progress_stream=io.StringIO())
+        self.assertEqual(self.popen.call_count, 2)
+        self.assertEqual(self.popen.call_args.args[0][2:4], ("auth", "login"))
 
     def test_failed_login_does_not_repeat_login_or_request_status(self):
         """验证登录失败立即返回原进程错误。"""
@@ -388,6 +446,34 @@ class BailianTests(RuntimeTestCase):
         self.process.stderr = io.StringIO('{"error":{"code":6,"message":"synthetic network failure"}}')
         with patch("asr_runtime.utils.bailian.check_login_execution_context"), self.assertRaises(BailianFailure):
             login_console(self.runtime)
+        self.popen.assert_called_once()
+
+    @unittest.skipUnless(CONTRACT_BL_ENTRY.is_file(), "需要在专用测试工作区安装 BL 才能运行本机状态合约")
+    def test_real_cli_clears_only_synthetic_model_key_before_browser_step(self):
+        """验证固定BL接受空Key原生命令，其他合成配置保留且不实际打开授权。"""
+        config = self.runtime.path(".state/bailian/config.json")
+        original = {"api_key": self.key, "access_token": "synthetic-console-token",
+                    "base_url": "https://dashscope.aliyuncs.com", "language": "zh-CN"}
+        config.write_text(json.dumps(original), encoding="utf-8")
+        self.popen.side_effect = _REAL_POPEN
+
+        def stop_before_login(runtime, command, private, **options):
+            """只执行本机原生配置命令，在浏览器授权之前停止测试。"""
+            if command.argv[2:4] == ("auth", "login"):
+                raise SetupError("合成本机测试在授权前停止")
+            return _run_bl(runtime, command, private, **options)
+
+        with patch("asr_runtime.utils.bailian.bl_command", side_effect=lambda runtime, args:
+                   [str(find_node(contract_runtime())), str(contract_runtime().bl_entry), *args, "--quiet"]), \
+                patch("asr_runtime.utils.bailian.check_login_execution_context"), \
+                patch("asr_runtime.utils.bailian._run_bl", side_effect=stop_before_login), \
+                self.assertRaisesRegex(SetupError, "授权前停止"):
+            login_console(self.runtime, reset_model_key=True, progress_stream=io.StringIO())
+        saved = json.loads(config.read_bytes())
+        self.assertEqual(saved["api_key"], "")
+        for key in ("access_token", "base_url", "language"):
+            self.assertEqual(saved[key], original[key])
+        self.assertEqual(read_api_key(self.runtime), self.key)
         self.popen.assert_called_once()
 
     @unittest.skipUnless(CONTRACT_BL_ENTRY.is_file(), "需要在专用测试工作区安装 BL 才能运行本机状态合约")

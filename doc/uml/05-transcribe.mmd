@@ -9,7 +9,7 @@ participant A as 百炼／临时OSS
 participant D as delivery（函数模块）
 participant F as 原始JSON与成品
 participant H as review_web（函数模块）
-Note over C,D: 成功主路径：用户已明确交接，输入有效且记录均写入成功；职责总览见07-workflow，保存失败见08-failure<br/>各lifeline为函数模块或外部进程，未建立同名服务类
+Note over C,D: 用户已明确交接；正常识别与唯一账号恢复均沿原任务<br/>职责总览见图07，登录细节见图04，记录保存失败见图08
 Note over C,L: BL明确返回免费额度／欠费／预算或账单限制时，复用error_catalog解释<br/>Skill告知原因、处理入口与原job_id；保留原状态，不自动改计费或重传<br/>仅凭限流码、HTTP状态或空结果不能推断余额不足
 C->>T: --workspace 用户目录 transcribe --job ID
 Note over C,T: 告知已开始转写；等待同一进程返回实际结果，再按回听选项处理
@@ -33,7 +33,7 @@ else 本次取得执行占用
     T->>J: result_path(config)取得确认的目标位置
     T->>L: bailian.recognition_arguments(config, prepared, destination)
     T->>L: bailian.prepare_command()准备参数和凭据环境
-    Note over T,L: 热词由json.dumps生成JSON参数<br/>上下文是单个argv元素：--context=原文<br/>以--开头的原文仍按选项值传递；subprocess处理Windows参数引用<br/>shell=false；命令长度检查和运行Key读取各一次
+    Note over T,L: 热词由json.dumps生成JSON参数<br/>上下文是单个argv元素：--context=原文<br/>以--开头的原文仍按选项值传递；subprocess处理Windows参数引用<br/>shell=false；识别命令只准备一次
     opt requires_mono为true
         T->>L: media.convert_to_mono(source, mono.flac, 已确认AudioInfo)
         L-->>T: 新副本AudioInfo
@@ -44,21 +44,51 @@ else 本次取得执行占用
     J->>F: 独占创建JSON目录
     T->>T: _save_status(execution, report)<br/>RUNNING / unknown
     T->>J: save_record(execution, report)
-    T->>L: bailian.run_recognition(runtime, command, private_values)
-    L->>B: Popen(PreparedCommand.argv / env)
-    Note over L,B: --timeout 3600；--poll-interval 5<br/>整个BL进程上限7500秒（两小时＋300秒余量）
-    B->>A: 获取临时OSS上传凭证（15秒）
-    B->>A: 官方BL上传音频（遵循timeout：3600秒）
-    B->>A: 提交识别（timeout：3600秒）
-    loop 云端PENDING或RUNNING
-        B->>A: BL正常轮询（总预算3600秒，间隔5秒）
-        A-->>B: 当前云端状态
+    loop 最多两次识别调用；成功即结束，仅首次账号恢复成功后续跑
+        T->>L: run_recognition(runtime, command, private_values)<br/>首次phase=run_bl，续跑phase=retry_bl
+        L->>B: Popen(PreparedCommand.argv / env)
+        Note over L,B: 每次识别：timeout 3600、poll-interval 5<br/>本机BL进程上限7500秒
+        alt BL调用正常完成
+            B->>A: 获取临时OSS上传凭证（15秒）
+            B->>A: 官方BL上传音频（timeout：3600秒）
+            B->>A: 提交识别（timeout：3600秒）
+            loop 云端PENDING或RUNNING
+                B->>A: 正常轮询（预算3600秒，睡眠不超过5秒及剩余预算）
+                A-->>B: 当前云端状态
+            end
+            Note over B,A: 剩余预算限制查询后的睡眠，不截断在途HTTP请求
+            A-->>B: 完成信息与结果地址
+            B->>A: 下载转写结果（无独立BL下载时限）
+            B->>F: 按--out写原始JSON
+            B->>B: 等待stdout/stderr写入完成后退出
+            B-->>L: 进程正常结束
+            L-->>T: run_recognition()返回，结束识别调用
+        else BL调用失败，未取得正常完成结果
+            B-->>L: 失败信息
+            L-->>T: BailianFailure及started
+            break 非首次，或不是console模式的HTTP401＋InvalidApiKey
+                T->>J: 保存STOPPED及error，沿实际phase和cloud_outcome
+                T-->>C: 失败回执；保留执行占用，不再识别
+            end
+            T->>T: auth_recovery_error保留首次错误及phase=run_bl
+            T->>T: _save_status()保存RUNNING与auth_recovery_error
+            T->>J: save_record(execution, report)
+            break 首次错误记录保存失败
+                T-->>C: STOPPED / unknown，附record_error<br/>未改凭据、未登录、未再次识别（图08）
+            end
+            T->>L: phase=restore_console_auth<br/>login_console(reset_model_key=True, progress_stream=sys.stderr)
+            Note over C,L: 正常权限检查→BL清除模型Key→官方登录→本地status<br/>stderr提示用户完成浏览器授权；原transcribe继续等待（图04）
+            L-->>T: configured=true，或恢复错误
+            opt 登录成功且configured为true
+                T->>T: phase=retry_input<br/>原文件复用_check_input()核对；mono复用已准备副本
+            end
+            break 登录失败、configured不为true或输入复核失败
+                T->>J: 保存STOPPED与error，保留auth_recovery_error
+                T-->>C: 恢复停止；不再次识别
+            end
+            Note over T,F: 复用原command、音频与结果目录；仅再调用一次<br/>同job、同config；不重新合并声道或创建执行占用
+        end
     end
-    A-->>B: 完成信息与结果地址
-    B->>A: BL下载转写结果（无独立BL下载时限）
-    B->>F: 按--out写原始JSON
-    B-->>L: 进程正常结束
-    L-->>T: run_recognition()返回
     T->>L: results.load_transcript(destination)
     L->>F: 读取原始JSON并核对结构和正文
     F-->>L: 结果内容
@@ -90,7 +120,7 @@ opt 返回JSON_READY、review_enabled为true且无record_error
     C->>H: review --job 原ID；打开回听页面
     Note over C,H: 沿用原job_id，不再请求BL<br/>用户校对后按需导出三格式，见图10
 end
-Note over B,F: 云端鉴权、临时上传、提交、轮询、下载和原JSON落盘属于BL<br/>CLI、core、commands、runtime均为官方2.10.5<br/>Python等待完整命令；失败停止，job占用保持，不自动重试<br/>通用超时不能证明失败阶段；时限不保证云端完成<br/>job_id是本机转写任务编号；Python未提供可靠task_id恢复入口
+Note over B,F: 云端鉴权、临时上传、提交、轮询、下载和原JSON落盘属于官方BL2.14.0<br/>唯一自动恢复限首次账号模式HTTP401＋InvalidApiKey；其他失败停止<br/>通用超时不能证明失败阶段；时限不保证云端完成<br/>job_id是本机任务编号；Python未提供可靠task_id恢复入口
 Note over T,F: JSON：已选根 / job_id / json / transcription.json<br/>导出目标：已选根 / job_id / documents / transcription.xlsx、.docx、.md<br/>文件导出后由用户管理，不持久记录导出状态<br/>json_path先记录目标位置，其存在本身不是JSON成功证明
-Note over T,D: Excel和Word回读核验；Markdown编码写入<br/>COMPLETE只表示本次三格式均已生成；识别准确率由人工评价
+Note over L,B: BL规范化HTTP业务错误别名，Python读取既有标准字段<br/>HTTP200且success=false并带错误字段仍可返回CLI退出1
 Note over C,D: scripts/asr_runtime/application/transcription.py、delivery.py<br/>scripts/asr_runtime/utils/bailian.py::recognition_arguments、prepare_command、run_recognition<br/>utils/media.py、results.py、documents.py、job_files.py、files.py

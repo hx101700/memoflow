@@ -6,7 +6,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import NotRequired, TextIO, TypedDict, cast
 
 from .. import BAILIAN_VERSION
 from ..models import ErrorReport, JobConfig
@@ -207,7 +207,7 @@ def _run_bl(runtime: Runtime, command: PreparedCommand,
         process.communicate()
         # 这里只说明进程中断；是否已提交转写，由调用用例解释。
         raise BailianFailure({"source": "local", "code": "LOCAL_WAIT_INTERRUPTED",
-                              "explanation": "BL进程等待已中断，未自动重试。"},
+                              "explanation": "BL进程等待已中断。"},
                              started=True) from exc
     if process.returncode:
         raise BailianFailure(explain_cli_error(process.returncode, stderr, private_values), started=True)
@@ -244,13 +244,21 @@ def console_status(runtime: Runtime) -> dict[str, str | bool]:
             "verified_online": False, "message": message}
 
 
-def login_console(runtime: Runtime) -> dict[str, str | bool]:
-    """发起官方控制台登录，并用BL本地状态确认凭据是否保存。"""
+def login_console(runtime: Runtime, *, reset_model_key: bool = False,
+                  progress_stream: TextIO | None = None) -> dict[str, str | bool]:
+    """按需清除失效模型Key，发起官方登录并确认模型凭据已保存。"""
     check_login_execution_context()
     runtime.prepare()
+    if reset_model_key:
+        reset = prepare_command(runtime, ["config", "set", "--config", "default", "--key", "api_key",
+                                          "--value=", "--output", "json"], "console")
+        _run_bl(runtime, reset, [], timeout=60)
     command = prepare_command(runtime, ["auth", "login", "--console", "--console-site", "domestic",
                                         "--config", "default", "--output", "text"], "console")
-    print(json.dumps({"status": "WAITING_FOR_LOGIN", "message": "请在系统默认浏览器完成百炼授权，完成后回到Codex发送“已完成”。"}, ensure_ascii=False), flush=True)
+    message = ("账号模式的模型凭据被百炼拒绝，请在系统默认浏览器完成授权；授权成功后将自动继续本次转写一次。"
+               if reset_model_key else "请在系统默认浏览器完成百炼授权，完成后回到Codex发送“已完成”。")
+    print(json.dumps({"status": "WAITING_FOR_LOGIN", "message": message}, ensure_ascii=True),
+          file=progress_stream, flush=True)
     _run_bl(runtime, command, [], timeout=None)
     # 登录成功可能只保存控制台会话；本地状态确认转写所需的模型API Key是否存在。
     return console_status(runtime)

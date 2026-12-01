@@ -8,7 +8,7 @@ from typing import TypedDict
 
 from ..utils.environment import Runtime, SetupError, process_is_running
 from ..utils.job_files import document_directory, job_directory, read_config
-from ..utils.session_files import read_connection, read_receipt, session_directory
+from ..utils.session_files import read_connection, read_receipt, read_terminal, session_directory, write_cancellation
 
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
 JSON_TEMP = re.compile(r"(?:connection|receipt|cancelled|status)\.json\.pid-(\d+)-[a-z0-9_]+\.tmp")
@@ -65,7 +65,7 @@ def finish_session(runtime: Runtime, session_id: str) -> CleanupReport:
             _entries(candidate)
             committed = (candidate / "config.json").exists()
             if not committed:
-                if (candidate / "execution").exists() or (candidate / "delivery").exists():
+                if (candidate / "execution").exists():
                     raise SetupError("任务记录与交接状态不一致，已保留。")
                 for name in ("config.json.tmp", "config.sha256"):
                     _remove_file(candidate / name, report)
@@ -86,6 +86,21 @@ def finish_session(runtime: Runtime, session_id: str) -> CleanupReport:
     except (OSError, SetupError, ValueError, KeyError, TypeError):
         report["warnings"].append(f"会话 {session_id} 的残留未能完全清理；已保留记录，请检查权限或文件归属。")
     return report
+
+
+def cancel_stopped_session(runtime: Runtime, session_id: str) -> dict[str, object] | None:
+    """为已退出的编辑服务完成取消并清理暂存，保留已有交接结果。"""
+    directory = session_directory(runtime, session_id)
+    if (directory / "connection.json").exists():
+        connection = read_connection(runtime, session_id)
+        if process_is_running(connection["pid"]) is not False:
+            return None
+    # 服务已经结束，再读一次回执以覆盖退出前完成交接的情况。
+    terminal = read_terminal(runtime, session_id)
+    if terminal is not None:
+        return dict(terminal)
+    write_cancellation(runtime, session_id)
+    return {"state": "cancelled", "receipt": None, "cleanup": finish_session(runtime, session_id)}
 
 
 def _clean_pid_files(directory: Path, pattern: re.Pattern[str], report: CleanupReport) -> None:
@@ -124,8 +139,7 @@ def recover_workspace(runtime: Runtime, *, now: float | None = None) -> CleanupR
                 destination = document_directory(config)
                 runtime.check_output_path(destination)
                 _clean_pid_files(destination, DOCUMENT_TEMP, report)
-            for name in ("execution", "delivery"):
-                _clean_pid_files(directory / name, JSON_TEMP, report)
+            _clean_pid_files(directory / "execution", JSON_TEMP, report)
         except (OSError, SetupError, ValueError, KeyError, TypeError):
             report["warnings"].append(f"任务 {directory.name} 的部分临时文件未能清理，已保留。")
 

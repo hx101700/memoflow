@@ -5,10 +5,11 @@ participant W as Vue页面用例
 participant V as KeyDisplay组件
 participant S as Session对象
 participant P as Python CLI入口
+participant T as transcription模块
 participant K as bailian（函数模块）
 participant B as BL进程
 participant A as 官方登录页
-participant F as 本机凭据
+participant F as 本机凭据与任务记录
 Note over U,F: 两种模式使用同一ASR模型；区别为凭据来源和首次配置<br/>serve与transcribe分属独立Python进程<br/>转写片段是05-transcribe中命令准备的凭据视图
 alt 使用指定API Key
     U->>W: 编辑期间勾选指定Key
@@ -55,25 +56,22 @@ alt 使用指定API Key
     Note over V,F: Key只驻留KeyDisplay局部ref和本机凭据文件<br/>切换方式、进入预览或组件关闭时清空输入<br/>页面状态只记录凭据读取/修改状态；持久偏好只含语言与主题
     opt 已取得成功交接的任务
         C->>P: transcribe --job ID
-        P->>K: prepare_command()，由转写用例调用
+        P->>T: transcribe(runtime, job_id)
+        T->>K: prepare_command()
         K->>F: auth.bailian_environment()读取执行当时的Key
         F-->>K: 运行时Key
-        K-->>P: PreparedCommand(argv, env)
-        P->>K: run_recognition(runtime, command, private_values)
+        K-->>T: PreparedCommand(argv, env)
+        T->>K: run_recognition(runtime, command, private_values)
         K->>B: Popen(argv, env含DASHSCOPE_API_KEY)
+        Note over T,B: 指定Key模式不进入自动账号恢复；失效时按回执停止
     end
 else 使用控制台配置
-    Note over C,P: 状态不明时按需console-status；已知配置可直接复用<br/>首次配置或主动重新登录时调用login
-    opt 模型Key被BL明确拒绝，用户选择修复控制台配置
-        C->>B: 本工作目录BL配置<br/>bl config set --config default<br/>--key api_key --value= --quiet
-        B->>F: 清空模型Key字段，保留其他凭据
-        Note over C,B: 由BL原生命令更新配置<br/>随后login才会请求模型Key<br/>旧任务保持停止，新转写需用户明确提出
-    end
-    opt 首次配置或主动重新登录
+    Note over C,P: 执行前状态不明时按需console-status；已知配置可直接复用
+    opt 尚未执行转写，首次配置或主动重新登录
         C->>P: 首次调用即申请正常桌面权限<br/>Codex支持时使用require_escalated<br/>Skill/scripts/asr.py --workspace 用户目录 login
         P->>K: login_console(runtime)
         K->>K: environment.check_login_execution_context()<br/>受限令牌在启动BL前返回错误
-        K->>B: 官方BL 2.10.5：bl auth login --console --output text
+        K->>B: 官方BL 2.14.0：bl auth login --console --output text
         B->>B: 建立授权回调，先注册完成事件及原生计时器
         B->>A: 官方openInBrowser()打开完整URL<br/>Windows使用cmd引用与windowsVerbatimArguments
         U->>A: 完成登录授权
@@ -97,16 +95,58 @@ else 使用控制台配置
         end
     end
     opt 已取得成功交接的任务且模型凭据已配置
-        C->>P: transcribe --job ID
-        P->>K: prepare_command()构造工作目录的隔离环境
-        K-->>P: PreparedCommand(argv, env)
-        P->>K: run_recognition(runtime, command, private_values)
+        C->>P: 正常桌面权限执行transcribe --job ID
+        P->>T: transcribe(runtime, job_id)
+        T->>K: prepare_command()构造工作目录的隔离环境
+        K-->>T: PreparedCommand(argv, env)
+        T->>K: 首次run_recognition()，phase=run_bl
         K->>B: Popen(argv, BAILIAN_CONFIG_DIR=WORKSPACE/.asr-transcription/.state/bailian)
         B->>F: 使用当前工作目录的BL模型凭据
+        opt 首次识别明确HTTP401＋InvalidApiKey
+            B-->>K: 官方错误字段
+            K-->>T: BailianFailure
+            T->>F: _save_status()保存RUNNING及auth_recovery_error
+            break 首次错误记录保存失败
+                T-->>P: STOPPED＋record_error；未改凭据、未再次识别
+                P-->>C: 停止回执（图08）
+            end
+            T->>K: phase=restore_console_auth<br/>login_console(reset_model_key=True, progress_stream=sys.stderr)
+            K->>K: check_login_execution_context()，然后runtime.prepare()
+            break 权限或环境检查失败
+                K-->>T: 原transcribe保存STOPPED与恢复错误（图05）
+            end
+            K->>B: config set --config default --key api_key --value= --output json
+            B->>F: 仅清除本工作目录default.api_key
+            break 清除失败
+                K-->>T: 原transcribe保存STOPPED；未发起登录或再次识别
+            end
+            K-->>C: stderr：WAITING_FOR_LOGIN；授权成功后自动续转一次
+            K->>B: auth login --console --console-site domestic --output text
+            B->>A: 系统浏览器打开官方授权页
+            U->>A: 完成浏览器授权
+            Note over C,A: 复用上方官方回调与凭据保存流程<br/>原transcribe持续等待，不要求用户回复“已完成”
+            B-->>K: 登录进程结果
+            break 登录取消、失败或超时
+                K-->>T: 原transcribe保存STOPPED与恢复错误；不再次识别
+            end
+            K->>B: console_status()调用bl auth status
+            B-->>K: 本地模型凭据状态
+            K-->>T: configured、console_configured
+            break configured不为true或状态查询失败
+                T->>F: 保存STOPPED，保留首次及恢复错误
+            end
+            T->>T: phase=retry_input<br/>原文件复核；mono沿用已准备副本
+            break 输入复核失败
+                T->>F: 保存STOPPED，保留首次及输入错误
+            end
+            T->>K: phase=retry_bl；原command再次run_recognition()，仅一次
+            K->>B: 使用恢复后的BL配置与原音频、结果路径
+            Note over T,F: 返回图05解析结果或停止；第二次失败不再恢复<br/>同job与原transcribe进程，无新confirm或transcribe命令<br/>auth_recovery_error长期保留，error记录最终停止原因
+        end
     end
 end
 Note over K,A: 官方BL负责系统浏览器、授权会话、回调及凭据保存<br/>Python等待原BL进程并读取最终本地状态
 Note over U,C: 授权只使用系统默认浏览器<br/>Codex不另开授权页<br/>也不通过computer-use检查页面
 Note over C,B: configured表示模型Key存在；console_configured表示控制台凭据存在<br/>均为本地凭据状态，不等同在线调用已验证
 Note over B,F: ASR使用模型API Key；控制台令牌与模型Key分别使用<br/>实际请求由BL及云端判断鉴权结果<br/>指定Key失效时由用户在网页更新.env
-Note over C,F: 前端路径相对仓库根：frontend/App.vue、useTranscription.ts、components/KeyDisplay.vue<br/>Python路径相对Skill：scripts/asr_runtime/application/session.py::api_key_display、save_api_key<br/>utils/auth.py::read_api_key、write_api_key、bailian_environment<br/>utils/bailian.py::prepare_command、login_console、console_status<br/>utils/environment.py::check_login_execution_context<br/>官方BL源码：packages/commands/src/commands/shared/local-server.ts<br/>packages/commands/src/commands/auth/login-console.ts
+Note over C,F: 前端：App.vue、useTranscription.ts、components/KeyDisplay.vue<br/>Python：application/session.py、transcription.py；utils/auth.py、bailian.py、environment.py<br/>官方BL：commands/auth/login-console.ts与commands/shared/local-server.ts

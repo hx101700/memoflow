@@ -8,10 +8,10 @@ participant S as Session
 participant P as PathPicker
 participant Q as inputs／rules模块
 participant F as session_files／job_files
-C->>H: serve，可带本次音频路径；保留原进程
+C->>H: serve，可带本次音频路径；保留原进程<br/>开页前明确要求回听时加--review
 H->>G: recover_workspace(runtime)
 G-->>H: 按PID与截止时间回收确定归属的暂存；返回数量及警告
-H->>S: Session(runtime, audio)，创建session_id与两小时期限
+H->>S: Session(runtime, audio, review_enabled)<br/>创建session_id与两小时期限，保留回听初值
 opt 本次提供音频路径
     S->>S: _register_audio()登记原路径、大小及audio_id<br/>读取失败保存双语audio_error，仍可填写
 end
@@ -20,7 +20,12 @@ H-->>C: listening：session_id、url、expires_at、cleanup
 C->>W: 使用no-browser时请求打开URL一次
 W->>H: 首页建立Cookie；GET /api/session与/api/events
 H->>S: description()
-H-->>W: 当前录音、预览、阶段与双语错误
+H-->>W: 当前录音、预览、阶段、回听初值与双语错误
+alt 存在已校验预览
+    W->>W: 从预览快照恢复用户设置
+else 首次填写
+    W->>W: 使用initial_review_enabled初始化回听开关，用户可调整
+end
 opt 事件连接短暂中断
     W->>W: 保留输入、凭据控件、预览及操作；提示正在恢复连接
     W->>H: EventSource自动恢复同一事件连接
@@ -58,7 +63,7 @@ loop 填写、检查与返回修改
         H-->>W: 双语字段／单元格诊断；恢复填写
     else 检查通过
         H-->>W: validation_id与summary，尚无job_id
-        W->>W: 展示当前预览
+        W->>W: 展示当前预览，含回听校对开启／关闭
         W->>H: POST /api/preview-ready(validation_id)
         H->>S: preview_ready(validation_id)
         H-->>W: 当前预览已登记
@@ -77,16 +82,41 @@ alt 交接前取消或到期
         U->>C: 取消、转写新录音，或检查更新／安装新ZIP
         C->>H: cancel --session 本次启动回执编号
         H->>F: read_terminal；无结果时read_connection
-        H->>H: control_session发送受保护POST /api/cancel
-        H->>S: cancel()
-        S->>F: 状态锁内原子保存cancelled.json
-        S->>S: _finish(cancelled)设置终态事件
-        par 原取消HTTP请求
-            S-->>H: cancelled结果
-            H-->>C: 取消确认
-        and 独立SSE请求
-            H->>S: terminal_result()
-            H-->>W: SSE ended：cancelled
+        alt 当前服务正常处理取消
+            H->>H: control_session发送受保护POST /api/cancel
+            H->>S: cancel()
+            S->>F: 状态锁内原子保存cancelled.json
+            S->>S: _finish(cancelled)设置终态事件
+            par 原取消HTTP请求
+                S-->>H: cancelled结果
+                H-->>C: 取消确认
+            and 独立SSE请求
+                H->>S: terminal_result()
+                H-->>W: SSE ended：cancelled
+            end
+        else 连接或HTTP失败
+            H->>F: 再读read_terminal()
+            alt 已有持久结果
+                H-->>C: 返回原交接或取消结果
+            else 仍无结果
+                H->>G: cancel_stopped_session(runtime, session_id)
+                G->>F: 读取现有连接记录
+                G->>G: 有连接时核实所属PID
+                break 服务存活、PID未知或记录不可读
+                    G-->>H: 未收尾或读取错误
+                    H-->>C: 保留错误与文件
+                end
+                Note over G,F: 仅缺连接或PID已确认退出时继续
+                G->>F: 再读终态，保留退出前已完成的交接
+                alt 已有终态
+                    G-->>H: 原结果
+                else 仍无终态
+                    G->>F: write_cancellation()保存cancelled.json
+                    G->>G: finish_session()清理本会话暂存
+                    G-->>H: cancelled及cleanup数量／警告
+                end
+                H-->>C: 本次结果
+            end
         end
     else 两小时到期
         H->>S: 单次Timer调用expire()
@@ -94,7 +124,9 @@ alt 交接前取消或到期
         H->>S: terminal_result()
         H-->>W: SSE ended：expired
     end
-    W-->>U: 编辑已结束，可关闭页面
+    opt 页面收到终态
+        W-->>U: 编辑已结束，可关闭页面
+    end
 else 用户确认有效预览
     U->>W: 核对后点击“复制给Codex”
     W-->>U: 明确开始请求与session_id
@@ -122,13 +154,16 @@ else 用户确认有效预览
         W-->>U: 已交给Codex，可关闭页面
     end
 end
-H->>S: cleanup()关闭状态并取消原生窗口
-H->>H: server_close()等待请求线程结束
-H->>G: finish_session(runtime, session_id)
-G->>F: 清理暂存与连接；保留交接／取消结果及任务
-G-->>H: 未完成项返回cleanup_warning
+opt 原服务尚未完成退出
+    H->>S: cleanup()关闭状态并取消原生窗口
+    H->>H: server_close()等待请求线程结束
+    H->>G: finish_session(runtime, session_id)
+    G->>F: 清理暂存与连接；保留交接／取消结果及任务
+    G-->>H: 未完成项返回cleanup_warning
+end
 opt 用户取消或转去更新
     C->>H: 取得结果后等待原serve退出
-    Note over C,F: 响应丢失读取同一持久结果；缺少记录不推断成功<br/>只取消保持空闲；更新进入图09；新转写新建会话
+    Note over C,F: 清理警告按主结果处理；只取消保持空闲<br/>更新进入图09；新转写新建会话；已交接任务保持
 end
 Note over C,S: web包含CLI控制与HTTP分派；HTTP回执与SSE无固定先后<br/>成功交接进入图04／05，后续登录与任务不受编辑期限影响
+Note over C,G: confirm只恢复原交接结果，不调用cancel_stopped_session

@@ -1,12 +1,13 @@
 """编排已确认转写任务的 BL 调用和本机校对稿导出。"""
 
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import MODEL
 from ..models import AudioInfo, AudioRecord, ExecutionReport, JobConfig, Transcript
-from ..utils.bailian import BailianFailure, PreparedCommand, prepare_command, recognition_arguments, run_recognition
+from ..utils.bailian import BailianFailure, PreparedCommand, login_console, prepare_command, recognition_arguments, run_recognition
 from ..utils.environment import Runtime, SetupError
 from ..utils.files import FileError, file_fingerprint
 from ..utils.job_files import (
@@ -154,7 +155,7 @@ def prepare_input(runtime: Runtime, config: JobConfig, execution: Path) -> tuple
 
 
 def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
-    """按确认快照执行一次BL转写，保存JSON并为未开启回听的任务导出原稿。"""
+    """执行确认快照，仅对账号Key失效恢复一次授权后续转，并交付结果。"""
     config = read_config(runtime, job_id)
     if config["model"] != MODEL:
         raise SetupError(
@@ -162,7 +163,7 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
             "未更改原配置、未占用执行，也未上传；已有结果仍可本地查看或重导。"
         )
     try:
-        # 目录是一次执行的持久占用标记，成功、失败、崩溃后都不删除或自动重试。
+        # 目录保留任务执行占用；凭据恢复只发生在本进程内，外部再次调用仍只查状态。
         execution = reserve_execution(runtime, job_id)
     except FileExistsError:
         return job_status(runtime, job_id)
@@ -186,16 +187,41 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
                            "message": "执行记录未保存，BL尚未启动，录音未上传；未自动重试。"})
             return report
         phase = "run_bl"
-        run_recognition(runtime, command, private)
+        try:
+            run_recognition(runtime, command, private)
+        except BailianFailure as exc:
+            if (config["auth_mode"] != "console" or exc.report.get("http_status") != 401
+                    or exc.report.get("code") != "InvalidApiKey"):
+                raise
+            report["auth_recovery_error"] = {**exc.report, "phase": phase}
+            report["message"] = "账号模式的模型凭据被拒绝，正在恢复官方授权；成功后将自动继续本次转写一次。"
+            if not _save_status(execution, report):
+                report.update({"status": "STOPPED", "message": "首次鉴权错误未能保存，已停止；未清除凭据、未发起登录，也未再次转写。"})
+                return report
+            phase = "restore_console_auth"
+            restored = login_console(runtime, reset_model_key=True, progress_stream=sys.stderr)
+            if restored.get("configured") is not True:
+                raise SetupError("官方登录结束后仍无模型API Key，已停止；首次鉴权错误已保留，未再次转写。")
+            phase = "retry_input"
+            if not config["audio"]["requires_mono"]:
+                _check_input(config["audio"])
+            # 复用已准备音频和结果目录；第二次调用不再进入上面的恢复分支。
+            phase = "retry_bl"
+            run_recognition(runtime, command, private)
         phase = "read_result"
         transcript = load_transcript(destination)
         result = transcript.summary()
         report.update({"status": "JSON_READY", "cloud_outcome": "result_received", "result": result,
                        "message": "BL已结束，转写JSON已保存并通过结构检查。"})
     except BailianFailure as exc:
-        outcome = "unknown" if report["status"] == "RUNNING" and exc.started else "not_started"
-        message = ("BL执行已停止，云端结果未知；未自动重试，也未取消云端任务。" if outcome == "unknown"
-                   else "BL转写尚未启动，录音未上传；未自动重试。")
+        recovering = "auth_recovery_error" in report
+        outcome = "unknown" if report["status"] == "RUNNING" and (exc.started or recovering) else "not_started"
+        if recovering:
+            message = "账号凭据恢复或再次转写已停止，首次鉴权错误已保留；未继续重试，也未取消云端任务。"
+        elif outcome == "unknown":
+            message = "BL执行已停止，云端结果未知；未自动重试，也未取消云端任务。"
+        else:
+            message = "BL转写尚未启动，录音未上传；未自动重试。"
         report.update({"status": "STOPPED", "cloud_outcome": outcome,
                        "error": {**exc.report, "phase": phase}, "message": message})
     except (Exception, KeyboardInterrupt) as exc:
@@ -203,11 +229,13 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
         if isinstance(exc, (SetupError, ValidationError, MediaError, FileError)):
             message = str(exc)
         elif isinstance(exc, KeyboardInterrupt):
-            message = "本机操作已中断；未自动重试。请依据cloud_outcome判断已知执行范围。"
+            message = "本机操作已中断；未继续重试。请依据cloud_outcome判断已知执行范围。"
         elif isinstance(exc, OSError):
             message = "本地文件操作失败，请检查文件是否存在、目录权限、磁盘空间及文件占用。"
         else:
-            message = f"转写程序发生异常，类型：{type(exc).__name__}；未自动重试，请联系开发者检查。"
+            message = f"转写程序发生异常，类型：{type(exc).__name__}；未继续重试，请联系开发者检查。"
+        if phase == "retry_input":
+            message = "再次转写前检查失败：" + message
         report.update({"status": "STOPPED", "message": message,
                        "error": {"source": "local", "code": "LOCAL_EXECUTION_STOPPED", "phase": phase,
                                  "error_type": type(exc).__name__, "explanation": message}})

@@ -231,7 +231,7 @@ class DeliveryReport(TypedDict):
 
 
 class ExecutionReport(TypedDict):
-    """记录一次BL执行的状态、JSON结果与附带交付结果。"""
+    """记录转写任务的执行状态、凭据恢复证据、JSON与当次交付结果。"""
 
     job_id: str
     status: Literal["CONFIGURED", "PREPARING", "RUNNING", "STOPPED", "JSON_READY", "OUTCOME_UNKNOWN"]
@@ -245,6 +245,7 @@ class ExecutionReport(TypedDict):
     json_path: NotRequired[str]
     result: NotRequired[ResultSummary]
     error: NotRequired[ErrorReport]
+    auth_recovery_error: NotRequired[ErrorReport]
     record_error: NotRequired[ErrorReport]
     delivery: NotRequired[DeliveryReport]
     documents_ready: NotRequired[bool]

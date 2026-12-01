@@ -8,7 +8,7 @@ opt 当前对话还有尚未交接的旧配置页
     C->>M: cancel --session 旧页面编号，等待原serve退出
     M-->>C: 旧编辑已结束
 end
-C->>M: 检查更新、准备环境并启动配置页（图09）
+C->>M: 检查更新、准备环境并启动配置页（图09）<br/>开页前已要求回听时，serve带--review
 M-->>C: listening：session_id与URL
 C-->>U: 打开页面，请用户填写
 U->>M: 选择录音、填写设置并核对预览
@@ -27,16 +27,36 @@ else 无法交接
         C-->>U: 提示完成或修正原页面
     end
 end
-C->>C: 按认证方式处理，必要时引导BL登录（图04）
+C->>C: 按认证方式处理；首次缺少凭据时引导BL登录（图04）
 C->>M: transcribe --job ID，等待同一进程
 M->>M: 一次执行占用，保存PREPARING<br/>媒体准备完成后保存RUNNING
 break 本机准备或执行记录保存失败
     M-->>C: 失败回执与实际记录情况
     C-->>U: 说明原因并保留任务
 end
-M->>B: 执行一次录音识别
-B->>B: 上传、提交、轮询，下载原始JSON
-B-->>M: 返回结果或错误
+M->>B: 首次录音识别
+B-->>M: 识别结果或错误
+opt 首次账号模式明确HTTP401＋InvalidApiKey
+    M->>M: 保存auth_recovery_error及RUNNING
+    break 首次错误记录保存失败
+        M-->>C: STOPPED及record_error；未改凭据、未再次识别
+    end
+    M->>B: 正常权限检查后，清除本工作目录模型Key并登录
+    B->>U: 系统默认浏览器打开官方授权
+    U->>B: 完成授权
+    B-->>M: 登录结果及本地模型凭据状态
+    break 恢复失败、取消或模型凭据仍缺失
+        M-->>C: STOPPED；保留首次及恢复错误
+    end
+    M->>M: 复核原文件，或复用已准备的mono副本
+    break 输入复核失败
+        M-->>C: STOPPED；保留首次错误，不再次识别
+    end
+    M->>B: 原transcribe进程自动再次识别，仅一次
+    B-->>M: 识别结果或错误；失败不再恢复
+    Note over U,M: 同job、同配置与结果位置；无需再次聊天确认<br/>成功后的结果解析与交付继续下方流程
+end
+Note over M,B: BL负责上传、提交、轮询与原JSON保存，调用细节见图05
 alt JSON有效且JSON_READY记录保存成功
     alt 已确认配置开启回听校对
         M-->>C: JSON_READY及原JSON位置；不预先生成文档
@@ -54,4 +74,4 @@ else BL失败、结果检查失败或记录保存失败
     M-->>C: 实际执行结果及错误（图05／08）
     C-->>U: 说明已知结果，保留记录
 end
-Note over C,B: 一个任务只执行一次；失败或结果未知时不自动重传<br/>ASR状态持久保存，导出仅返回当次结果；回听不再次调用ASR
+Note over C,B: 每job保留一次执行占用；仅上述账号凭据失效允许恢复后再次识别一次<br/>其余失败或结果未知均停止；外部重复transcribe只查询原状态<br/>ASR状态持久保存，导出仅返回当次结果；回听不再次调用ASR

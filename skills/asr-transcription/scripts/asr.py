@@ -16,5 +16,5 @@ if __name__ == "__main__":
 
             raise SystemExit(main())
     except (UpdateError, OSError) as error:
-        print(json.dumps({"status": "failed", "message": str(error)}, ensure_ascii=False))
+        print(json.dumps({"status": "failed", "message": str(error)}, ensure_ascii=True))
         raise SystemExit(1)

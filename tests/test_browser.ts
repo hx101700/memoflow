@@ -27,9 +27,12 @@ function confirmSession(workspace: string, sessionId: string): Promise<Record<st
     command.stdout.on("data", value => { output += String(value); });
     command.stderr.on("data", value => { errors += String(value); });
     command.once("error", reject);
-    command.once("exit", code => {
-      if (code !== 0) { reject(new Error(errors || output)); return; }
-      try { resolve(JSON.parse(output) as Record<string, unknown>); }
+    command.once("close", code => {
+      try {
+        const receipt = JSON.parse(output) as Record<string, unknown>;
+        if (code !== 0) { reject(new Error(String(receipt.message ?? errors))); return; }
+        resolve(receipt);
+      }
       catch (error) { reject(error); }
     });
   });
@@ -164,7 +167,7 @@ async function assertSessionViews(browser: Browser, url: string, description: Se
 }
 
 // 在隔离目录启动真实本机服务，测试结束后回收自身进程和合成文件。
-async function startFixture(t: TestContext, audioName?: string) {
+async function startFixture(t: TestContext, audioName?: string, reviewEnabled = false) {
   const testRoot = path.join(repository, ".runtime/browser-tests");
   await fs.mkdir(testRoot, { recursive: true });
   await fs.mkdir(screenshots, { recursive: true });
@@ -174,6 +177,7 @@ async function startFixture(t: TestContext, audioName?: string) {
   process.env.TMP = root;
   const serverArguments = ["-B", "-X", "utf8", "-m", "tests.browser_server", "--workspace", root];
   if (audioName) serverArguments.push("--audio", path.join(root, "fixtures", audioName));
+  if (reviewEnabled) serverArguments.push("--review");
   const server = spawn(python, serverArguments,
     { cwd: repository, windowsHide: true, stdio: "pipe" });
   const exited = new Promise<number | null>(resolve => server.once("exit", resolve));
@@ -537,6 +541,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.match(await page.locator("#context .el-form-item__error").innerText(), /401 characters/);
     assert.equal(requests.filter(request => request.path === "/api/validate").length, contextChecks);
     await page.locator("#context-text").fill(input);
+    await page.locator('label[for="review-enabled"]').click();
     await page.getByRole("button", { name: "Confirm and preview", exact: true }).click();
     const copy = page.getByRole("button", { name: "Copy for Codex", exact: true });
     await copy.waitFor();
@@ -548,6 +553,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(await page.locator(".preview-context").textContent(), input);
     assert.match(await page.locator("#review").innerText(), /MemoFlow/);
     assert.match(await page.locator("#review").innerText(), /Kubernetes/);
+    assert.match(await page.locator("#review").innerText(), /Enabled\. The review page will open after transcription\./);
     await assertHotwordHeader(page.locator("#review .hotword-table"));
     assert.equal(await page.locator("#review .el-table__body tbody tr").first().locator("td").nth(2).evaluate(element => getComputedStyle(element).textAlign), "center");
     const previewBeforeLanguage = await (await context.request.get(origin + "/api/session")).json();
@@ -556,6 +562,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await page.locator(".language-select").click();
     await page.getByRole("option", { name: "简体中文", exact: true }).click();
     assert.match(await page.locator(".review-warning").innerText(), /单声道 FLAC 副本/);
+    assert.match(await page.locator("#review").innerText(), /已开启，转写完成后将打开回听校对页/);
     assert.equal(await page.locator(".preview-context").textContent(), input);
     await page.locator(".language-select").click();
     await page.getByRole("option", { name: "English", exact: true }).click();
@@ -622,6 +629,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await page.reload();
     await copy.waitFor();
     assert.equal(await page.locator(".preview-context").textContent(), input);
+    assert.match(await page.locator("#review").innerText(), /Enabled\. The review page will open after transcription\./);
     assert.match(await page.locator("#review").innerText(), /TypedTerm/);
     await page.locator(".language-select").click();
     await page.getByRole("option", { name: "简体中文", exact: true }).click();
@@ -668,7 +676,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
 
 for (const audioName of ["附件 recording.wav", "missing.wav"]) {
   test(`${audioName}附件仍通过网页预览，刷新和语言切换保留音频状态`, { timeout: 60_000 }, async t => {
-    const { root, connection, exited, diagnostics } = await startFixture(t, audioName);
+    const { root, connection, exited, diagnostics } = await startFixture(t, audioName, audioName !== "missing.wav");
     const browser = await chromium.launch({ channel: "msedge", headless: true });
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "zh-CN" });
@@ -679,6 +687,8 @@ for (const audioName of ["附件 recording.wav", "missing.wav"]) {
       await page.goto(connection.url);
       await page.locator("#config-fields").waitFor();
       const initial = await (await context.request.get(new URL("/api/session", connection.url).href)).json() as SessionDescription;
+      assert.equal(initial.initial_review_enabled, audioName !== "missing.wav");
+      assert.equal(await page.locator("#review-enabled").getAttribute("aria-checked"), String(initial.initial_review_enabled));
       if (audioName === "missing.wav") {
         assert.equal(initial.audio, null);
         assert.ok(initial.audio_error);
@@ -723,6 +733,15 @@ for (const audioName of ["附件 recording.wav", "missing.wav"]) {
       assert.equal(await page.locator("#audio_id .field-error").count(), 0);
       const afterRefresh = await (await context.request.get(new URL("/api/session", connection.url).href)).json() as SessionDescription;
       assert.deepEqual(afterRefresh.audio, replacement.audio);
+      if (initial.initial_review_enabled) {
+        await page.getByRole("button", { name: "Confirm and preview", exact: true }).click();
+        await page.getByRole("button", { name: "Copy for Codex", exact: true }).waitFor();
+        await page.reload();
+        await page.getByText("Enabled. The review page will open after transcription.", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Back to editing", exact: true }).click();
+        await page.locator("#config-fields").waitFor();
+        await page.locator('label[for="review-enabled"]').click();
+      }
       await page.getByRole("button", { name: "Confirm and preview", exact: true }).click();
       await page.getByRole("button", { name: "Copy for Codex", exact: true }).waitFor();
       assert.equal(await page.locator("#config-fields").count(), 0);
@@ -745,6 +764,7 @@ for (const audioName of ["附件 recording.wav", "missing.wav"]) {
       assert.equal(await exited, 0, diagnostics.errors);
       const config = JSON.parse(await fs.readFile(path.join(root, ".asr-transcription/.state/jobs", String(receipt.job_id), "config.json"), "utf8"));
       assert.equal(config.audio.path, path.join(root, "fixtures/sample.wav"));
+      assert.equal(config.review_enabled, false);
       assert.deepEqual(errors, []);
       assert.equal(diagnostics.errors, "");
     } finally { await browser.close(); }

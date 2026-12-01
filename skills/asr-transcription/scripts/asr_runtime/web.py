@@ -16,7 +16,7 @@ from .utils.environment import Runtime, SetupError
 from .utils.hotwords import hotwords_template
 from .utils.i18n import language_scope, localize
 from .utils.session_files import read_connection, read_terminal, write_connection
-from .application.recovery import CleanupReport, finish_session, recover_workspace
+from .application.recovery import CleanupReport, cancel_stopped_session, finish_session, recover_workspace
 from .application.session import Session
 from .application.rules import ValidationError
 
@@ -55,13 +55,14 @@ class LocalServer(LocalHTTPServer):
             finally:
                 report = finish_session(self.session.runtime, self.session.session_id)
                 if report["warnings"]:
-                    print(json.dumps({"event": "cleanup_warning", **report}, ensure_ascii=False), file=sys.stderr, flush=True)
+                    print(json.dumps({"event": "cleanup_warning", **report}, ensure_ascii=True), file=sys.stderr, flush=True)
 
 
-def create_server(runtime: Runtime, port: int = 0, *, audio: Path | None = None) -> LocalServer:
+def create_server(runtime: Runtime, port: int = 0, *, audio: Path | None = None,
+                  review_enabled: bool = False) -> LocalServer:
     """建立绑定127.0.0.1的HTTP服务与独立编辑会话。"""
     recovery = recover_workspace(runtime)
-    session = Session(runtime, audio=audio)
+    session = Session(runtime, audio=audio, review_enabled=review_enabled)
 
     class Handler(LocalHandler):
         server: LocalServer
@@ -172,9 +173,10 @@ def create_server(runtime: Runtime, port: int = 0, *, audio: Path | None = None)
     return server
 
 
-def serve(runtime: Runtime, *, port: int = 0, open_browser: bool = True, audio: Path | None = None) -> None:
+def serve(runtime: Runtime, *, port: int = 0, open_browser: bool = True, audio: Path | None = None,
+          review_enabled: bool = False) -> None:
     """持续提供配置网页与进程回执，退出时释放本次服务资源。"""
-    server = create_server(runtime, port, audio=audio)
+    server = create_server(runtime, port, audio=audio, review_enabled=review_enabled)
     url = f"http://127.0.0.1:{server.server_port}/"
     try:
         browser_request: Literal["skipped", "requested", "failed"] = "skipped"
@@ -185,7 +187,7 @@ def serve(runtime: Runtime, *, port: int = 0, open_browser: bool = True, audio: 
                 browser_request = "failed"
         print(json.dumps({"event": "listening", "session_id": server.session.session_id,
                           "expires_at": server.session.expires_at, "url": url, "pid": os.getpid(),
-                          "browser_request": browser_request, "cleanup": server.recovery}, ensure_ascii=False), flush=True)
+                          "browser_request": browser_request, "cleanup": server.recovery}, ensure_ascii=True), flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -216,6 +218,10 @@ def control_session(runtime: Runtime, session_id: str, action: Literal["confirm"
             # 已处理请求的HTTP响应可能丢失；只读取原结果，不重新发送操作。
             terminal = read_terminal(runtime, session_id)
             if terminal is None:
+                if action == "cancel":
+                    ended = cancel_stopped_session(runtime, session_id)
+                    if ended is not None:
+                        return ended
                 if isinstance(exc, SetupError):
                     raise
                 raise SetupError("无法取得会话操作结果。请检查网页服务与同一会话的记录。") from exc

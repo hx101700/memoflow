@@ -43,10 +43,10 @@ flowchart TD
     A("User provides a recording") --> B("Codex starts<br/>asr-transcription Skill")
     B --> C("Configure and preview<br/>in the web page")
     C --> D("User confirms and sends<br/>the message to Codex")
-    D --> E("Receive the original result<br/>and transcript drafts")
+    D -->|Review off| E("Receive the original result<br/>and transcript drafts")
     E --> F("User adds priorities<br/>and format requirements")
-    E -. "Optional" .-> R("Listen and review")
-    R --> F
+    D -. "Review on" .-> R("Listen and review")
+    R --> E
     G("Existing formatted<br/>reference documents") --> H("Personalized minutes Skill<br/>In development")
     F --> H
     H --> I("Minutes in the user's<br/>requested format")
@@ -97,6 +97,10 @@ After installation, tell Codex:
   ```
 
 Codex opens the local configuration page. Choose the recording and recognition settings, open the preview, choose “Copy for Codex”, and send the confirmation message back to the conversation.
+
+With account login, if the service explicitly rejects the model Key with HTTP 401 and `InvalidApiKey`, MemoFlow opens official authorization automatically. Complete it in the browser and the same job retries transcription once, without repeating the form or confirmation. Other errors follow their reported handling; a Key entered in the page is not replaced automatically.
+
+If you ask Codex for transcript review before it opens the page, the option is preselected.
 
 Enable “Listen and review after transcription” to open the review page first, edit the text and speaker labels, then choose a folder to generate the three reviewed formats. With this option off, the three original formats are generated automatically. You can also tell Codex after transcription:
 

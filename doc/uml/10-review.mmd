@@ -84,7 +84,7 @@ loop 播放与人工编辑
             W->>W: 只更新audio，保持本页文字revision
         end
     end
-    opt 浏览器不支持／解码失败且HEAD确认可读
+    opt 当前不是播放副本，浏览器不支持／解码失败且HEAD确认可读
         W->>H: prepare-audio
         H->>V: prepare_audio()
         V->>M: 缺少副本时prepare_playback()

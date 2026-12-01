@@ -1,4 +1,100 @@
-# 百炼 CLI 2.10.5 适配与复用审查
+# 百炼 CLI 2.14.0 适配与复用审查
+
+核对日期：2026-11-29。本轮从当时固定2.10.5适配到官方最新正式版2.14.0，适配时MemoFlow项目版本为0.1.6；随后纳入v0.1.7发布准备。本节记录上游证据及适配决定，最终安装、全量测试与双包结果见本节验证摘要及ACCEPTANCE，文末历史结果单独保留。
+
+## 当前结论
+
+现有固定ASR参数、北京地域、浏览器登录及原始JSON保存契约无需改写。`speech/recognize.ts`、ASR路由和即时热词解析与2.10.5逐字相同，但其共享依赖有实际变化：2.12.0调整轮询末尾的等待，2.13.0增加退出前输出刷新，2.14.0扩展HTTP业务错误解析。直接复用这些官方实现，不增加本机轮询、输出刷新或错误兼容层。随后用户要求的单次账号鉴权恢复由MemoFlow编排既有BL命令实现，属于产品流程变更，不是BL升级强制要求或BL自带的自动重登。
+
+本轮未发现可删除的本地生产补丁或重复云端实现。新增语音生成/音色、翻译、视频、训练、MCP及云Skill管理均有明确独立消费者，不能替代MemoFlow的录音识别、热词校验、Word/Excel/Markdown生成、持久本机校对稿或ZIP更新器。MCP与Skill的破坏性默认值和可能产生费用的服务激活已完整记录；当前执行路径不会调用它们。
+
+MemoFlow继续设置`DO_NOT_TRACK=1`、`NO_UPDATE_NOTIFIER=1`，并以`npm ci --ignore-scripts`安装工作目录的固定BL。上游新增安装统计与遥测归因不要求增加本机统计配置；现有禁用路径仍在。BL新增的OpenAPI `hint`不被MemoFlow的状态/错误回执透传，不能宣传为已实现的页面改善或现场网络故障修复。
+
+## 本轮固定版本与来源
+
+2026-11-29实际读取官方GitHub `releases/latest`、版本Release API、npm packument及`bailian-cli/latest`，并执行`git ls-remote --tags`及明确标签fetch。GitHub最新正式Release与npm `latest`均为**2.14.0**；前者发布于2026-11-27 09:19:38 UTC，npm发布于同日09:57:36.136 UTC。npm的其他命名dist-tag含预览构建，本轮不选择它们。
+
+| 版本 | CHANGELOG日期 | 固定标签提交 | 发布依据 |
+| --- | --- | --- | --- |
+| 2.10.5（基线） | 2026-11-23 | `84e54dc3497c1576bce51a6977c61847e0d5450f` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.10.5) |
+| 2.11.0 | 2026-11-24 | `58789dbef1d20cef2192b16d51b82e952f8c953c` | [固定版本日志](https://github.com/modelstudioai/cli/blob/58789dbef1d20cef2192b16d51b82e952f8c953c/CHANGELOG.zh.md)、[npm版本](https://registry.npmjs.org/bailian-cli/2.11.0) |
+| 2.11.1 | 2026-11-24 | `9bcdc5714bf66dc4dfa4f34f2b801c596cb62cc9` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.11.1) |
+| 2.11.2 | 2026-11-24 | `c6c97545974e30a783455aa3ca750a155584d6d4` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.11.2) |
+| 2.12.0 | 2026-11-25 | `cd88751d74cb9cd6d5a8408ca0ff2dc9afa713ab` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.12.0) |
+| 2.13.0 | 2026-11-27 | `a62ebcc5a11b3fbf7227806bf6f8cd93525d02db` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.13.0) |
+| 2.14.0（目标） | 2026-11-27 | `5ef7a89adc4437aac7c8cf122428f0148c59973b` | [Release](https://github.com/modelstudioai/cli/releases/tag/v2.14.0)、[npm版本](https://registry.npmjs.org/bailian-cli/2.14.0) |
+
+来源：[目标中文CHANGELOG](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/CHANGELOG.zh.md)、[英文CHANGELOG](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/CHANGELOG.md)、[完整源码比较](https://github.com/modelstudioai/cli/compare/v2.10.5...v2.14.0)。区间共六个版本、**29个顶层日志条目（5+2+4+3+9+6）**；下表每行对应一个顶层条目，子能力完整写在行内。
+
+2.11.0的Git标签和npm版本存在，npm发布时间为2026-11-24 07:38:12.683 UTC；但本轮按tag读取Release API返回404，官方最近100条Release列表中也没有该项。故该版以固定CHANGELOG、标签源码和npm记录补齐，不虚构Release正文。其余五份Release与目标英文CHANGELOG对应条目已逐项核对。公开API正文、中英日志、npm元数据、标签源码及消费文件blob比较保存在被忽略的`.runtime/bl-2.14.0-upstream/`；Git缓存复用上轮`.runtime/bl-2.10.5-upstream/cli`，原检出保持。
+
+## 2.10.5之后的完整变化与决定
+
+| # | 版本 | 官方变化（含子项） | MemoFlow影响、复用机会与处理 |
+| --- | --- | --- | --- |
+| 1 | 2.11.0 | 新`speech voice`组：clone用参考音频注册；CosyVoice/Qwen-Audio走voice-enrollment并由同target-model的synthesize使用，Omni指定qwen3.5-omni-flash/plus及日期后缀走qwen-voice-enrollment并由omni使用，拒绝realtime目标；design以文字设计CosyVoice/Qwen-Audio音色并保存一次性预览，不支持Omni；list/get/update/delete/preview管理音色，Omni仅支持clone/list/delete。 | **后续语音合成候选，当前无调用。** 说话人区分/人工姓名是转写标注，不是克隆音色；不上传参考声音或引入音色资源。若未来生成语音，应复用原生注册与型号匹配，不改当前ASR模型。 |
+| 2 | 2.11.0 | 新`speech generate`：text-prompt及可选@voice1…@voice3参考音频生成播客/对话音频，audio仅WAV/MP3/OGG Opus；默认北京MaaS端点要求Workspace ID，不接受系统或克隆voice ID。 | **后续内容生成候选。** 当前读取录音而不生成云端语音，本机回听MP3是现有录音的播放副本，不能由生成模型替代；不增加workspace参数。 |
+| 3 | 2.11.0 | 新Qwen-MT入口：`text translate`支持flash/plus/lite、term术语对及可选流式；`image translate`默认qwen-mt-image，可选2.0，保留图片排版，支持等待/async；`omni translate`用qwen-mt-uni翻译文档/图片/音频，支持术语表、敏感词及等待/async。 | **后续翻译候选。** 页面双语来自本地文案，转写原稿保留原语言；这些云端翻译不能替代当前界面i18n、ASR上下文或文档writer。新增服务不在单次录音授权内。 |
+| 4 | 2.11.0 | 全局`--biz-from`让skill/agent/产品声明调用来源，用于按来源统计PV/UV。 | **共享参数新增，当前关闭遥测。** 参数可省略，不改变现有argv；不因上游统计建议而添加来源标识或开启遥测。`buildSettings`只读取本次flag，不写Profile；args解析器不变。 |
+| 5 | 2.11.0 | `bl update`及自动更新从官方npm registry安装，与版本检测同源，避免镜像滞后造成误报升级成功。 | **不能替换MemoFlow安装更新。** 当前禁用BL后台更新，并通过本机bootstrap以精确锁安装；MemoFlow的update.py还负责Skill资源和版本边界。保留原生npm锁及已有测速/失败处理，不改成全局BL更新。 |
+| 6 | 2.11.1 | 通用文件下载穿过符号链接写真实文件，保留链接，不把链接替换为普通文件。 | **共享下载工具已核对，ASR不经过该工具。** recognize直接fetch转写JSON后writeFileSync保存out；本机结果路径明确拒绝重定向。不能用该变化取消本机路径保护，也不能声称ASR out新增链接写入或原子下载。 |
+| 7 | 2.11.1 | speech generate云端生成成功但下载失败时，错误包含可重新下载URL，无需再次生成。 | **当前无调用。** 此恢复指引不等于ASR task_id恢复；当前单次账号鉴权恢复也不依赖该能力，不透传可能含签名URL的hint。 |
+| 8 | 2.11.2 | 决策模型流水线：dataset generate从workload.json合成带标注样本；dataset split切分JSONL训练/评估集；finetune decision create提交LoRA/efficient_sft，dataset validate支持决策样本。 | **后续训练候选。** 当前热词Excel/原始转写JSON/校对草稿不是决策训练样本；不以训练数据合成替代真实录音或本机校对，当前不提交训练。 |
+| 9 | 2.11.2 | 新finetune train-options从Console查询动态选项定义、默认值及合法组合，training-type默认sft；该版以training_options:null表示无选项。 | **后续训练配置候选。** 当前固定公共ASR不查训练选项；目标版对null与未知模型的细化见第19/20项，不能沿用本条历史null语义处理目标版。 |
+| 10 | 2.11.2 | finetune text create增加modality/reasoning-mode，供动态训练选项模型使用。 | **当前无影响。** MemoFlow识别language、speaker-count和diarization不是训练模态/推理模式；不增加表单字段。 |
+| 11 | 2.11.2 | finetune params/text create有Console登录时查询一次动态选项，补默认并拒绝非法值/组合；无登录时warning并透传；params JSON新增precheck。 | **后续训练前检候选。** 当前ASR无该接口消费者，API Key模式不因此需要Console登录；继续本机已有媒体/热词规则，不引入训练前检。 |
+| 12 | 2.12.0 | 新video retalk，videoretalk模型、仅北京，video/audio接受URL或本地文件；多人输入可用ref-image/face-threshold，音频更长可用video-extension。 | **当前无影响。** 当前音视频输入仅取音轨识别，不生成口型视频；不替代声道合并或回听。此版带来的共享轮询调整另见源码补充。 |
+| 13 | 2.12.0 | 新video style，video-style-transform、仅北京，style 0–7八种预设，输入公网视频URL；可选fps/animate-emotion/min-len/super-resolution，提示词编辑仍video edit。 | **当前无影响。** 当前不编辑视频画面，不能用生成服务代替媒体探测或本机音频准备。 |
+| 14 | 2.12.0 | speech synthesize及Profile default_speech_model默认由cosyvoice-v3-flash改为qwen-audio-3.1-tts-flash；CosyVoice音色须显式使用原型号。 | **当前无影响。** 这是TTS默认值，当前显式固定qwen-audio-3.1-asr-flash-filetrans，不跟随更换ASR型号或Profile。 |
+| 15 | 2.13.0 | 新finetune preset-datasets，以base-model/training-type及可选model-version列预置数据集；原样保留dataset_code/title/desc，空清单也成功。 | **后续训练资料候选。** 当前音频、热词及草稿均是本机用户资料，不从预置训练目录获取。 |
+| 16 | 2.13.0 | text create增加augmentation-types及按位置对应的augmentation-ratio，两者同时提供，倍率0.0–2.0，编码转小写；提供types即开启数据增强。 | **当前无影响。** 云端训练混合倍率与本产品识别增强无关，不改变热词权重或上下文。 |
+| 17 | 2.13.0 | text create的datasets/validations接受oss://bucket/object key，服务端原地读取，跳过本地校验、上传及样本数前检；oss-region默认cn-beijing并原样发送。 | **不能替代当前临时OSS上传。** 此为训练集挂载，不是speech recognize的录音上传policy或结果地址；当前本机录音校验、单次上传和固定地域保持。 |
+| 18 | 2.13.0 | auth login --open-api不带AK/SK时打开AccessKey配置页，no-browser只打印，并给后续命令；同时提供两key仍校验保存；auth status缺OpenAPI凭据时提供该引导。 | **共享登录/status入口已核对。** MemoFlow调用--console或读取.env中的模型Key，没有--open-api调用；status既有api_key/console结构保持，仅hint扩展。不能把OpenAPI配置引导当成当前浏览器授权的新步骤。 |
+| 19 | 2.13.0 | BREAKING：train-options未知模型且无动态选项，不再成功返回null，改用法退出码2且stdout为空。 | **当前无调用，破坏性变化保留。** 固定ASR不动态查询训练目录；未来训练消费者必须处理退出码，不用空stdout推断无需选项。 |
+| 20 | 2.13.0 | train-options成功结果新增status，区分configured、not_configured（目录确认但无选项）、unverified（目录查询失败）。 | **后续训练候选。** 该status不是本机任务执行状态，不替代JSON_READY或已保存校对草稿版本。 |
+| 21 | 2.13.0 | text create缺省n_epochs/batch_size/max_length时，按模型参数配置默认值补齐，满足创建接口必填要求。 | **当前无影响。** 不为ASR选项引入训练默认值或更改已确认快照；未来训练可复用原生补值。 |
+| 22 | 2.13.0 | 命令退出前刷完stdout/stderr，慢管道/重定向不再因过早退出截断输出。 | **直接相关，复用官方修复。** MemoFlow使用Popen.communicate读取状态JSON和stderr错误；保留现有等待与脱敏解析。成功及普通错误路径无flush硬时限；SIGINT另有短deadline，JSON模式不添加纯文本flush警告。不能据此移除外层7500秒ASR上限或自动重启命令。 |
+| 23 | 2.13.0 | OpenAPI后续命令保留console-site/config，慢系统浏览器打开报告未确认而非失败。 | **共享浏览器工具有新增可选参数，当前console调用保持。** openPath新增可选timeoutMs，默认不启用；login-console源码不变，其调用不传新超时。不要宣传当前console登录超时已修复；目标源码还修正AK/SK实际保存分支的console-site传递，当前不使用。 |
+| 24 | 2.14.0 | MCP get查看详情；自定义服务可create/update/delete，官方/自定义服务支持批量activate/deactivate；mcp tool search/list/call通过OpenAPI搜索、列出和调用工具。 | **后续外部工具候选。** 当前指定ASR模型走REST而非auto/MCP，不注册、管理或调用MCP服务。不得用其替代本机工具调用或在转写中新增资源操作。 |
+| 25 | 2.14.0 | skill search搜索官方和工作空间私有Skill；code选云端、name选公共OSS；安装可选Agent和用户/项目范围；云Skill支持固定版本、更新差异预览和离线移除。 | **不能替代MemoFlow的ZIP安装与更新协议。** 当前交付本地asr-transcription ZIP、固定受管清单和私有运行时，不是百炼云Skill目录安装；不迁移用户安装或凭据。未来若增加云Skill分发才评估原生生命周期。 |
+| 26 | 2.14.0 | BREAKING：mcp list改用普通百炼API Key，并返回本地Agent注册信息。 | **当前无调用。** 当前ASR本就使用模型Key，但不读取MCP清单；不能把该要求扩大为登录新增授权或读取用户Agent配置。 |
+| 27 | 2.14.0 | BREAKING：skill list/update默认云端目录；保持OSS行为须分别用list --source oss和update --all。 | **当前无调用，迁移路径已记录。** MemoFlow更新调用scripts/update.py，不调用bl skill update；不改变日检来源。上游自身更新的Skill同步命令也改为--all，当前禁用BL自更新。 |
+| 28 | 2.14.0 | mcp connect及skill add默认激活所需未启用MCP，可能计费；dry-run可预览，分别用and-activate=false或with-mcp false跳过。 | **当前无调用，新增副作用边界明确。** 本轮只安装CLI包和运行ASR/本机合约，不执行连接或Skill安装命令；不把包升级当成服务开通授权。若未来采用这些能力须按具体任务选择，不能默认为无外部副作用。 |
+| 29 | 2.14.0 | mcp tools读取后续分页，返回多页完整工具清单。 | **后续MCP发现候选，当前无影响。** ASR不消费工具列表；不替换本机任务查找或转写结果解析。 |
+
+## 共享源码的额外变化与兼容边界
+
+沿用上次44个消费/配置/依赖路径，比较2.10.5与2.14.0 Git blob：**20个相同、24个变化**；变化项包含四个仅改版本字符串的包元数据。清单位于`consumer-comparison.json`。源码证据与声明的Release功能分别看待，下列变化虽未都独立列为顶层发布条目，也已纳入适配判断。
+
+| 版本／范围 | 源码证据与实际行为 | 处理决定 |
+| --- | --- | --- |
+| 2.12.0轮询 | [polling.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/utils/polling.ts)每次非终态响应后先查剩余时间，sleep取interval与剩余预算较小值；耗尽则抛TIMEOUT=5。 | **直接消费。** 避免最后再完整等待5秒，复用官方实现。未给正在进行的HTTP请求附剩余总预算，不能称严格3600秒墙钟截止，也没有重传或云端取消。 |
+| 2.14.0模型HTTP错误 | [http.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/client/http.ts)、[errors/api.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/errors/api.ts)增加requestId及error_code/errorCode/error_msg/errorMsg别名，HTTP成功但success=false且有这些错误字段时也抛业务错误。 | **直接消费。** 既有error.message/api_code/http_status/request_id输出字段保持，MemoFlow解析器可直接接收；不把服务端业务失败当成功，也不额外复制上游判断。建议本机合约覆盖此新响应形状。 |
+| 2.11.1首次安装统计 | [postinstall.js](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/cli/postinstall.js)新增全局npm首次安装install.json及一次上报；[tracker.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/telemetry/tracker.ts)新增显式安装事件入口；后续普通命令不补报首次安装。 | **安装边界已核对。** 本项目私有npm安装带ignore-scripts，且DO_NOT_TRACK=1使安装记录及上报提前返回。旧文档“postinstall只预取Wiki”不再是目标源码的完整描述，应同步现行来源说明；无需新增禁用层或清理器。 |
+| 2.13.0遥测站点 | [client.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/client/client.ts)、[request-signals.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/client/request-signals.ts)记录本次请求origin/service plane；[sink.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/telemetry/sink.ts)按国内/国际站点建立Tracker并等待本地JSONL/远端上报。 | **共享代码变化但遥测关闭。** 内存请求归因可执行，tracker在telemetry=false时直接执行业务并返回，不调用sink、不创建uid；flush不主动初始化。继续既有DO_NOT_TRACK，不把内存记录误说成持久或远端上报。 |
+| 2.13.0Key校验常量提取 | [login-api-key.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/commands/src/commands/auth/login-api-key.ts)将既有普通地域/已知端点移入[model-endpoints.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/config/model-endpoints.ts)供遥测复用，候选值不变。 | **现行凭据选择无行为变化。** 网页仍保存.env，console回调仍直接持久化凭据，不增加在线Key验证。 |
+| 2.14.0通用命令执行边界 | [middleware.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/middleware.ts)增加requiresApiKey/defaultApiBaseUrl；[preparation.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/preparation.ts)用finally释放prepare临时资源，并支持自定义dry-run。 | **共享入口已核对。** recognize无这些可选声明、无prepare，仍强制apiKey后直接run；MemoFlow显式base-url保持优先。MCP/Skill的自动激活不会从此扩散到ASR。 |
+| 上传及下载工具 | [upload.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/files/upload.ts)只扩展带codecs/charset的DataURI脱敏和导出audioMimeForPath；[download.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/utils/download.ts)改为临时part+pipeline+最终重命名，并保留链接目标权限。 | **当前OSS上传实现不变，ASR不调用downloadFile。** 临时上传policy仍15秒，上传预算、原生HTTP及外层进程时限保持；本机write原稿/校验稿是独立消费者，不能直接删掉。 |
+
+保持相同的核心路径包括：`speech/recognize.ts`、`client/asr-routes.ts`、`speech/vocabulary-input.ts`、`client/transport.ts`、`auth/resolver.ts`、`refresh-token.ts`、`store.ts`、`auth/login-console.ts`、`config/set.ts`、`proxy.ts`、`args.ts`、`output/reporter.ts`、`console/gateway.ts`、`client/console-session.ts`、`errors/base.ts`与`codes.ts`。recognize仍下载`transcription_url`后将单结果对象写入`--out`；当前固定型号不进入auto/MCP分支。保持原始JSON契约，不新增task_id恢复；仅账号模式首次HTTP401且InvalidApiKey时，由本机用例保存原错误、重新授权并在同一执行流程再识别一次，详见[认证与执行](DEVELOPMENT.md#认证与执行)。
+
+输出刷新证据：[create-cli.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/create-cli.ts)、[flush.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/output/flush.ts)、[error-handler.ts](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/runtime/src/error-handler.ts)。入口runToExit跟踪每次写入回调，成功后flush再退出；普通错误也先flush；SIGINT短预算收尾，EPIPE仍直接退出。MemoFlow communicate本就持续读取管道，无需为此自建刷新或重启命令。
+
+Node与依赖：[CLI package.json](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/cli/package.json)及其core/commands/runtime发布包engines仍`>=18.17.0`，四份源码package.json只改版本。官方pnpm锁、workspace配置和根开发Node要求保持，MemoFlow Node24.21.0满足。本项目npm锁由包管理器从官方registry重新生成，59个entries数量不变，共6个版本变化：四个BL包2.10.5→2.14.0、bare-fs 4.8.5→4.8.7、tar-stream 3.2.2→3.3.0；没有新增包名，Undici仍6.29.1。差异证据在`.runtime/bl-2.14.0-lock-changes.json`；不能由官方pnpm锁未变推断本机锁完全相同。
+
+## 本轮实现与验证范围
+
+本轮最小适配为npm精确锁定CLI/core/commands/runtime 2.14.0，更新固定版本常量、当前来源链接及版本图注；不改变固定ASR模型和用户工作目录/已安装Skill。合约测试的bad port修复属于本机HTTP夹具：Fetch禁止端口可能在网络请求前拒绝，不能通过更换云端模型、代理或重传录音解决，也不能归因于本次BL升级。
+
+上游调查已完成版本/来源确认、六版29条日志核对及相关源码差异阅读。独立工作目录`.runtime/bl-2.14.0-workspace`已完成BL2.14.0安装，bootstrap返回installed，doctor的issues为空；使用私有Python3.12.10/Node24.21.0。升级适配阶段595项Python、77项前端、5项Edge及类型检查通过，覆盖现有上传/提交/轮询/out、固定参数、default Profile、console登录参数/status JSON、代理继承、错误JSONL及包边界。新增HTTP200业务失败两种字段形式均由真实BL规范化并进入现有额度提示；本机合成登录验证凭据和独立status，不要求同进程模拟浏览器先完成响应。两包源码/CRC/运行时SHA及解压后bootstrap、doctor、网页启动与取消通过。该阶段未执行真实授权或云端ASR。
+
+随后2026-11-30完成真实账号模式的新旧BL对照，并验证首次401/InvalidApiKey后，原transcribe自动发起官方授权、授权成功后同任务再次识别并交付三格式。自动恢复实现后的Python全量609项通过；详细前提、测试范围及候选包摘要见[ACCEPTANCE](ACCEPTANCE.md)。未专门测试慢消费者管道，也未执行上游训练/MCP服务。
+
+## 历史批次：2.10.1 → 2.10.5
+
+以下保留2026-11-23的当时调查与验证事实。其中“当前”“本轮”均指该历史批次；现行版本、源码变化与验证范围以上方2.14.0章节为准，不将旧批次结论套用到新版本。
+
+### 百炼 CLI 2.10.5 适配与复用审查
 
 核对日期：2026-11-23。当前本地适配2.10.1→2.10.5，MemoFlow版本保持0.1.6；尚未提交或发布。下方逐项记录官方变化及当前调用边界，历史审查保留在文末。
 

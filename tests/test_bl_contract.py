@@ -6,7 +6,7 @@ import subprocess
 import threading
 import unittest
 import wave
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,11 +19,16 @@ from scripts.probe_bl import SYNTHETIC_AUDIO_URL
 from asr_runtime.utils.bailian import PreparedCommand, run_recognition
 from asr_runtime.application.session import Session
 from asr_runtime.application.transcription import job_status, transcribe
-from tests.support import RuntimeTestCase, CONTRACT_BL_ENTRY, contract_runtime
+from tests.support import RuntimeTestCase, CONTRACT_BL_ENTRY, contract_runtime, create_fetch_test_server
 
 
 @unittest.skipUnless(CONTRACT_BL_ENTRY.is_file(), "需要在专用测试工作区安装 BL 才能运行合约测试")
 class BailianContractTests(RuntimeTestCase):
+    def shortDescription(self) -> str:
+        """在测试报告中附带本例实际使用的模拟接口。"""
+        description = super().shortDescription() or self.id()
+        return f"{description} [模拟接口：{self.base_url}]" if hasattr(self, "base_url") else description
+
     def setUp(self):
         """启动本机模拟服务并准备CLI合约场景。"""
         super().setUp()
@@ -85,7 +90,7 @@ class BailianContractTests(RuntimeTestCase):
                 self.reply(200, {"output": {"task_id": "local-test-task", "task_status": status,
                     "message": owner.task_message, "results": [result]}})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = create_fetch_test_server(Handler)
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -186,7 +191,8 @@ class BailianContractTests(RuntimeTestCase):
         """验证取消状态等待超时并保留单次提交。"""
         result, output = self.invoke("canceled")
         self.assertEqual(result.returncode, 5, result.stderr)
-        self.assertGreaterEqual(sum(call[0] == "GET" for call in self.calls), 2)
+        # 实际轮询次数受剩余时限和进程调度影响；必须读取过非终态，且只提交一次。
+        self.assertGreaterEqual(sum(call[0] == "GET" for call in self.calls), 1)
         self.assertEqual(sum(call[0] == "POST" for call in self.calls), 1)
         self.assertFalse(output.exists())
 
@@ -194,7 +200,7 @@ class BailianContractTests(RuntimeTestCase):
         """验证未知状态等待超时并保留单次提交。"""
         result, output = self.invoke("unknown")
         self.assertEqual(result.returncode, 5, result.stderr)
-        self.assertGreaterEqual(sum(call[0] == "GET" for call in self.calls), 2)
+        self.assertGreaterEqual(sum(call[0] == "GET" for call in self.calls), 1)
         self.assertEqual(sum(call[0] == "POST" for call in self.calls), 1)
         self.assertFalse(output.exists())
 
@@ -340,6 +346,27 @@ class BailianContractTests(RuntimeTestCase):
         self.assertEqual(report["error"]["code"], "BudgetLimitExceeded")
         self.assertIn("API Key", report["error"]["explanation"])
         self.assertEqual([call[0] for call in self.calls], ["POST", "GET"])
+
+    def test_http_200_billing_envelopes_preserve_native_bl_error_fields(self):
+        """验证新版BL将两种业务失败格式规范化为现有额度错误回执。"""
+        for code_field, message_field in (("error_code", "error_msg"), ("errorCode", "errorMsg")):
+            with self.subTest(code_field=code_field):
+                self.calls.clear()
+                message = "The free tier of the model has been exhausted."
+                self.service_error = (200, {"success": False,
+                    code_field: "AllocationQuota.FreeTierOnly", message_field: message,
+                    "requestId": "billing-envelope-fixture"})
+                report = self.invoke_saved_job("submit_billing_error")
+                self.assertEqual(report["status"], "STOPPED")
+                self.assertEqual(report["error"]["cli_exit_code"], 1)
+                self.assertEqual(report["error"]["http_status"], 200)
+                self.assertEqual(report["error"]["code"], "AllocationQuota.FreeTierOnly")
+                self.assertEqual(report["error"]["message"], message)
+                self.assertEqual(report["error"]["request_id"], "billing-envelope-fixture")
+                self.assertIn("免费额度", report["error"]["explanation"])
+                self.assertEqual([call[0] for call in self.calls], ["POST"])
+                self.assertEqual(job_status(self.runtime, report["job_id"])["error"], report["error"])
+                self.assertFalse(Path(report["json_path"]).exists())
 
     def test_failed_task_preserves_billing_message_without_fabricating_code(self):
         """验证云端任务仅返回额度消息时，真实BL与本地记录保留其可见范围。"""

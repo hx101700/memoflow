@@ -43,8 +43,10 @@ alt 首次安装或基础运行时恢复
 else 已有基础运行时
     C->>E: 基础Python直接执行同一bootstrap入口
 end
-E->>S: skill_in_use共享打开assets/update.lock
-Note over E,S: 取得句柄后才导入业务模块；句柄保持至命令结束
+opt 受管安装具有发行清单
+    E->>S: skill_in_use共享打开assets/update.lock
+    Note over E,S: 取得句柄后才导入业务模块；句柄保持至命令结束
+end
 E->>R: Runtime(workspace, skill_root)
 R->>R: 规范路径并核对资源边界
 E->>B: bootstrap(runtime)

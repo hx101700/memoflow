@@ -145,7 +145,7 @@ onUnmounted(actions.dispose);
               <p>{{ t('uploadDisclosure') }}</p>
               <p class="helper">{{ t('reviewHelp') }}</p>
               <ElInput :model-value="confirmationText" type="textarea" :autosize="{ minRows: 3 }" readonly :aria-label="t('confirmationLabel')" class="confirmation-text" />
-              <p class="helper">{{ t('expiryHelp') }}</p>
+              <p class="helper">{{ t('expiryPrefix') }}<strong>{{ t('expiryDuration') }}</strong>{{ t('expirySuffix') }}</p>
             </ElCard>
           </section>
 

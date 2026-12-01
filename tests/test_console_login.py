@@ -88,15 +88,15 @@ cp.execFile = (file, args, options, callback) => {
       const request = http.request(target, { method: "POST", headers: {
         "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body)
       } }, response => {
-        evidence.callback_status = response.statusCode;
         response.resume();
         response.on("end", () => {
-          evidence.callback_before_open_completion = true;
-          save();
           callback(null, "", "");
         });
       });
       request.on("error", error => { evidence.callback_error = error.message; save(); });
+      // BL可在保存凭据后退出，独立浏览器的响应事件不属于CLI退出契约。
+      evidence.callback_dispatched = true;
+      save();
       request.end(body);
   });
   return {};
@@ -116,8 +116,7 @@ require("node:module").syncBuiltinESMExports();
         self.assertEqual(result.returncode, 0, result.stderr)
         recorded = json.loads(evidence.read_text(encoding="utf-8"))
         self.assertEqual(recorded["blocked_external_requests"], 0)
-        self.assertEqual(recorded["callback_status"], 200)
-        self.assertTrue(recorded["callback_before_open_completion"])
+        self.assertTrue(recorded["callback_dispatched"])
         self.assertEqual(len(recorded["invocations"]), 1)
         invocation = recorded["invocations"][0]
         self.assertEqual(invocation["file"], "cmd")

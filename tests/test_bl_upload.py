@@ -7,12 +7,12 @@ import threading
 import time
 import unittest
 import wave
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from asr_runtime import MODEL
 from asr_runtime.utils.auth import bailian_environment
 from asr_runtime.utils.bailian import explain_cli_error
-from tests.support import CONTRACT_BL_ENTRY, RuntimeTestCase, contract_runtime
+from tests.support import CONTRACT_BL_ENTRY, RuntimeTestCase, contract_runtime, create_fetch_test_server
 _PRELOAD_SOURCE = r"""
 const fs = require("node:fs");
 const undici = require("node:module").createRequire(process.argv[1])("undici");
@@ -70,6 +70,11 @@ process.once("exit", function saveEvidence() {
 
 @unittest.skipUnless(CONTRACT_BL_ENTRY.is_file(), "需要已安装的固定官方 BL 才能运行上传合约")
 class BailianUploadContractTests(RuntimeTestCase):
+    def shortDescription(self) -> str:
+        """在测试报告中附带本例实际使用的模拟接口。"""
+        description = super().shortDescription() or self.id()
+        return f"{description} [模拟接口：{self.base_url}]" if hasattr(self, "base_url") else description
+
     def setUp(self):
         """创建合成录音，并启动凭证、上传与识别的本机模拟服务。"""
         super().setUp()
@@ -152,7 +157,7 @@ class BailianUploadContractTests(RuntimeTestCase):
                 else:
                     self.send_error(404)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = create_fetch_test_server(Handler)
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

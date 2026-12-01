@@ -330,7 +330,7 @@ def serve_review(runtime: Runtime, job_id: str, *, port: int = 0, open_browser: 
             except (OSError, webbrowser.Error):
                 opened = "failed"
         print(json.dumps({"event": "listening", "job_id": job_id, "url": url, "pid": info["pid"],
-                          "reused": server is None, "browser_request": opened}, ensure_ascii=False), flush=True)
+                          "reused": server is None, "browser_request": opened}, ensure_ascii=True), flush=True)
         if server is not None:
             server.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:

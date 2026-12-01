@@ -174,6 +174,7 @@ export function useTranscription(api: Api, view: ViewEffects, t: Translate, make
           await registerPreview();
         } else {
           model.phase = "editing";
+          form.reviewEnabled = model.session.initial_review_enabled;
           model.audio = model.session.audio ? { ...model.session.audio } : null;
           if (model.session.audio_error) fail(new UiError(model.session.audio_error, "audio_id"));
         }

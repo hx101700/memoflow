@@ -1,7 +1,7 @@
 {
   "verified_at": "2026-11-15",
-  "cli_version": "2.10.5",
-  "cli_source": "https://github.com/modelstudioai/cli/blob/84e54dc3497c1576bce51a6977c61847e0d5450f/packages/core/src/errors/codes.ts",
+  "cli_version": "2.14.0",
+  "cli_source": "https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/core/src/errors/codes.ts",
   "api_source": "https://www.alibabacloud.com/help/zh/model-studio/error-code",
   "cli_exit_codes": {
     "0": {"name": "SUCCESS", "meaning": "BL进程正常结束，仍需检查业务产物。"},

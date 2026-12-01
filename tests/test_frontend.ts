@@ -12,7 +12,7 @@ import type { Api, Configuration, EditorIssue, Endpoints, ErrorDetail, Language,
 const limits: Limits = { hotwords_bytes: 5_000_000, upload_bytes: 1_000_000_000,
   audio_seconds: 43200, hotwords_count: 2000, context_chars: 400, speaker_min: 2, speaker_max: 100 };
 const description: SessionDescription = { session_id: "session-one", phase: "editing", expires_at: "2026-10-04T12:00:00Z",
-  skill_version: "0.1.2",
+  skill_version: "0.1.2", initial_review_enabled: false,
   audio: null, audio_error: null,
   model: "fixed-model", region: "cn-beijing", limits, audio_suffixes: [".wav"], languages: ["zh"],
   output_defaults: { json: "D:/example", document: "D:/example" }, preview: null, terminal: null };
@@ -450,11 +450,11 @@ test("整单检查失败恢复原表格编辑，修正输入无需撤销不存�
   assert.equal(page.calls.some(call => call.path === "/api/edit"), false);
 });
 
-test("刷新只恢复服务内已校验预览，重新登记渲染且不读取Key", async () => {
+test("刷新只恢复已校验预览而不覆盖回听选择，重新登记渲染且不读取Key", async () => {
   const config: Configuration = { review_enabled: false, auth_mode: "api_key", audio_id: "audio-kept", diarization_enabled: false,
     enhancement_mode: "both", hotword_rows: [{ text: "术语", weight: "4" }], context: "完整参考文本\n",
     language_hint: "en", speaker_count: null, json_directory: "D:/json", document_directory: "D:/docs" };
-  const page = harness({ "/api/session": () => ({ ...description, phase: "preview", preview: { ...validation(), configuration: config,
+  const page = harness({ "/api/session": () => ({ ...description, initial_review_enabled: true, phase: "preview", preview: { ...validation(), configuration: config,
     audio: { audio_id: "audio-kept", name: "original.wav", path: "D:/recordings/original.wav", size_bytes: 123 } } }) });
   await page.actions.start();
   assert.equal(page.model.phase, "preview");
@@ -1194,6 +1194,20 @@ test("人工回听默认关闭，明确开启后配置与返回编辑保留开�
   assert.equal(lastConfig(page).review_enabled, true);
   await page.actions.edit();
   assert.equal(page.form.reviewEnabled, true);
+});
+
+test("开页带入回听初值，用户关闭后预览及返回编辑保留最终选择", async () => {
+  const page = harness({ "/api/session": () => ({ ...description, initial_review_enabled: true }) });
+  await addAudio(page);
+  assert.equal(page.form.reviewEnabled, true);
+  page.form.reviewEnabled = false;
+  page.actions.changed("review_enabled");
+  await page.actions.validate();
+  assert.equal(lastConfig(page).review_enabled, false);
+  assert.equal(page.model.preview?.configuration.review_enabled, false);
+  await page.actions.edit();
+  assert.equal(page.form.reviewEnabled, false);
+  assert.equal(page.calls.filter(call => call.path === "/api/session").length, 1);
 });
 
 test("回听保存串行发送快照，等待中新增输入随后保存且不回写旧文本", async () => {

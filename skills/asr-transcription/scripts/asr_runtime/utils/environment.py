@@ -230,7 +230,7 @@ def child_environment(runtime: Runtime, *, isolated_config: bool = False) -> dic
         "NPM_CONFIG_UPDATE_NOTIFIER": "false",
         "NPM_CONFIG_AUDIT": "false",
         "NPM_CONFIG_FUND": "false",
-        # 已审阅BL的postinstall只预下载推荐器Wiki，ASR不需要该技能资产。
+        # 禁用安装脚本中的Wiki预取与首次安装统计，ASR不依赖这些操作。
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         "PIP_CONFIG_FILE": os.devnull,
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",

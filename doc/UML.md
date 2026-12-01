@@ -13,12 +13,12 @@
 | 01C 确认配置与交付回执 | 配置、交接、取消、执行结果、校对草稿及当次导出回执 | [PNG](uml/01c-protocol.png) / [Mermaid](uml/01c-protocol.mmd) |
 | 02 准备工作目录 | `bootstrap.ps1`、`asr.py`、`application/bootstrap.py`、`utils/installation.py` | [PNG](uml/02-install.png) / [Mermaid](uml/02-install.mmd) |
 | 03 本机配置 | `web.py`、Session、recovery、前端用例；填写、预览、交接与退出 | [PNG](uml/03-configure.png) / [Mermaid](uml/03-configure.mmd) |
-| 04 凭据来源与登录 | KeyDisplay、`utils/auth.py`、`utils/bailian.py`；本机Key与官方BL登录 | [PNG](uml/04-auth.png) / [Mermaid](uml/04-auth.mmd) |
-| 05 转写与交付 | `application/transcription.py`、delivery、BL与文档writer | [PNG](uml/05-transcribe.png) / [Mermaid](uml/05-transcribe.mmd) |
-| 06 重新导出与状态查询 | 按用户所指稿件选择原稿export或回听导出；`job_status()`读取本机记录 | [PNG](uml/06-export.png) / [Mermaid](uml/06-export.mmd) |
-| 07 转写流程 | 用户、Codex、本机工具、百炼的职责；会话交接、一次执行、原稿交付及已确认的回听开关 | [PNG](uml/07-workflow.png) / [Mermaid](uml/07-workflow.mmd) |
+| 04 凭据来源与登录 | 本机Key、初次BL登录及执行中的单次账号凭据恢复 | [PNG](uml/04-auth.png) / [Mermaid](uml/04-auth.mmd) |
+| 05 转写与交付 | transcription、BL、单次账号恢复与delivery／文档writer | [PNG](uml/05-transcribe.png) / [Mermaid](uml/05-transcribe.mmd) |
+| 06 重新导出与状态查询 | 仅明确原始稿使用export，其余从同job回听页导出；`job_status()`读取本机记录 | [PNG](uml/06-export.png) / [Mermaid](uml/06-export.mmd) |
+| 07 转写流程 | 用户、Codex、本机工具、百炼的职责；交接、执行占用、账号恢复及按回听开关交付 | [PNG](uml/07-workflow.png) / [Mermaid](uml/07-workflow.mmd) |
 | 08 记录保存失败 | `_save_status()`失败时的当次回执、磁盘状态与停止位置 | [PNG](uml/08-failure.png) / [Mermaid](uml/08-failure.mmd) |
-| 09 Skill 自动更新 | `scripts/update.py`、共享读取保护及Codex后续分派 | [PNG](uml/09-update.png) / [Mermaid](uml/09-update.mmd) |
+| 09 Skill 自动更新 | `scripts/update.py`、共享读取保护、ZIP安装前收尾及后续分派 | [PNG](uml/09-update.png) / [Mermaid](uml/09-update.mmd) |
 | 10 人工回听与校验稿 | 任务查询、`review_web.py`、ReviewSession、useReview；音频Range、版本保存、选目录导出及页面在场连接 | [PNG](uml/10-review.png) / [Mermaid](uml/10-review.mmd) |
 | 11 回听稿保存与导出 | 页面保存状态、草稿revision及一次导出的边界 | [PNG](uml/11-review-state.png) / [Mermaid](uml/11-review-state.mmd) |
 
@@ -26,9 +26,13 @@
 
 图07按用户、Codex、本机工具和百炼四个参与者呈现转写主流程；具体调用见图03、05，记录保存异常见图08。图11区分页面保存变量、持久草稿与当次导出，关页与服务收尾统一放在图10。配置中的status始终为CONFIGURED；`job-status`在execution尚不存在且配置有效时派生CONFIGURED，已有execution目录但记录缺失或不可读时合成OUTCOME_UNKNOWN。磁盘快照可能滞后，不能据PREPARING或RUNNING认定进程仍存活。
 
-HTTP控制回执与SSE由不同请求线程发送，没有固定先后。显式取消先保存 `cancelled.json`，再设置终态事件；Codex取得结果后等待原serve退出。图04省略了HTTP分派生命线，事件发送仍由web完成。会话结束与任务执行是两个生命周期，编辑取消不表示云端取消。
+HTTP控制回执与SSE由不同请求线程发送，没有固定先后。显式取消先保存 `cancelled.json`，再设置终态事件。图03中连接或HTTP失败先恢复持久结果；仍无结果时，只有缺少连接记录或PID已确认退出才由 `cancel_stopped_session()` 重读终态、保存取消并清理。存活、未知或记录不可读时仍报错，confirm不走此收尾路径。Codex取得结果后等待原serve退出；清理警告按阶段主结果处理。图04省略了HTTP分派生命线，事件发送仍由web完成。会话结束与任务执行是两个生命周期，编辑取消不表示云端取消。
 
-图10/11的人工回听复用已完成任务的job_id；可先按录音名和确认时间查询原任务，多匹配时由用户选择。每个任务固定一份本机校对稿，未修改时使用原JSON，修改保存为任务JSON；网页是临时编辑窗口，Cookie只认证。重选录音和导出回执不推进本页文字revision；校验稿按录音名及完整job_id写到用户选定目录，同任务重导覆盖自己的同名文件，取消选择不导出。最后页面断开且10秒内无重连时服务收尾，已保存稿件保持；重新打开恢复原任务，不重新调用BL。原稿与校验稿的三格式文件导出后即交给用户，不再跟踪其路径、内容或状态。
+图09中用户提供ZIP时先解压核对，用原Python、工作目录及会话编号调用暂存新包入口收尾，再等待旧安装命令退出并替换资源；新包取消入口不以先完成安装为前提。
+
+图04区分独立的首次登录与原transcribe进程内的凭据恢复。只有账号模式首次识别明确返回HTTP401及`InvalidApiKey`，并成功保存`auth_recovery_error`后，才清除该工作目录BL的模型Key、发起官方登录。用户完成浏览器授权且本地模型凭据已配置后，原进程沿同一job、配置、音频及结果路径再次识别一次；不新建任务，也不等待新的聊天确认。图05用最多两次调用表达这一条件分支；第二次失败、恢复失败或其他错误停止。执行占用始终保留，外部重复调用transcribe只查询已有状态。
+
+图10负责按原job_id打开、复用和关闭回听页；图11负责稿件保存与当次导出。原JSON提供基线，修改保存在同一任务的`review/draft.json`，导出文件交给用户后不再跟踪。两张图分别展开连接生命周期和数据生命周期。
 
 状态字段、恢复操作和运行限制分别维护在 [errors.md](../skills/asr-transcription/references/errors.md)、[DEVELOPMENT](DEVELOPMENT.md) 与 [ISSUES](ISSUES.md)，不在此复制完整说明。已执行验证见 [ACCEPTANCE](ACCEPTANCE.md)。
 
@@ -78,7 +82,7 @@ npm run render:uml -- 03-configure 07-workflow
 
 ### 05 转写与交付
 
-![一次转写与文件交付](uml/05-transcribe.png)
+![转写、账号恢复与文件交付](uml/05-transcribe.png)
 
 ### 06 重新导出与状态查询
 

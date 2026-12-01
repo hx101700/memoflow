@@ -18,6 +18,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--audio", type=Path)
+    parser.add_argument("--review", action="store_true")
     options = parser.parse_args()
     fixtures = options.workspace / "fixtures"
     fixtures.mkdir()
@@ -42,7 +43,7 @@ def main() -> None:
             sheet.append(row)
         workbook.save(fixtures / name)
         workbook.close()
-    server = create_server(Runtime(options.workspace, SKILL_ROOT), audio=options.audio)
+    server = create_server(Runtime(options.workspace, SKILL_ROOT), audio=options.audio, review_enabled=options.review)
     url = f"http://127.0.0.1:{server.server_port}/"
     print(json.dumps({"url": url, "session_id": server.session.session_id}), flush=True)
     try:

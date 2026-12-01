@@ -9,12 +9,12 @@ participant D as delivery（函数模块）
 participant V as review（函数模块）
 participant W as documents（函数模块）
 participant F as 本机任务与文件
-Note over U,C: 任务按当前对话或jobs查询定位<br/>泛称重导且无活动回听页时，对JSON_READY任务查询review<br/>revision大于0选校对稿；缺失或为0选原稿；不可读先核对来源
-alt 用户要已校对稿、最新稿或当前回听稿
+Note over U,C: 任务按当前对话或jobs查询定位<br/>只有明确原始稿才调用export，其余导出沿用同job回听页<br/>无修改时原JSON即基线，草稿由ReviewSession核对
+alt 用户要已校对稿、最新稿或泛称再导出
     U->>C: 要求导出当前校对内容
-    C-->>U: 沿用同一回听页，保存后选择目录导出（图10）
-else 用户明确要原始稿，或泛称重导且无已保存修改
-    U->>C: 请求原始稿，或泛称重导且已核实无修改
+    C-->>U: 活动回听页继续使用，否则按原job_id打开（图10）<br/>保存后选择目录导出
+else 用户明确要原始稿或未校对版本
+    U->>C: 请求原始稿
     C->>T: --workspace 用户目录 export --job ID
     T->>J: read_config()核对配置协议与摘要
     J-->>T: 确认配置或配置错误

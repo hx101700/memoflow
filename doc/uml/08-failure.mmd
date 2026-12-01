@@ -19,8 +19,18 @@ else RUNNING记录保存失败
     S-->>T: false＋record_error(RUNNING)
     T-->>C: STOPPED / not_started
     Note over F,B: BL尚未启动<br/>磁盘可能仍为PREPARING<br/>json_path表示计划的目标位置
+else 首次鉴权错误记录保存失败
+    T->>B: 首次run_recognition()
+    B-->>T: 账号模式HTTP401＋InvalidApiKey
+    T->>T: 保留auth_recovery_error，phase为run_bl
+    T->>S: 保存RUNNING及首次鉴权错误
+    S->>F: save_record()调用原子写入
+    F-->>S: I/O错误或中断
+    S-->>T: false＋record_error(RUNNING)
+    T-->>C: STOPPED / unknown<br/>auth_recovery_error与record_error
+    Note over T,B: 未清除模型Key、未登录、未再次识别<br/>磁盘可能仍为不含首次错误的RUNNING
 else JSON_READY记录保存失败
-    T->>B: 通过bailian.run_recognition()执行一次识别
+    T->>B: 按图05完成识别及可能的单次账号恢复
     B-->>T: 已写出JSON且进程结束
     T->>T: load_transcript()检查成功并取得Transcript和SHA
     T->>S: 保存JSON_READY
@@ -30,14 +40,14 @@ else JSON_READY记录保存失败
     T-->>C: JSON_READY / result_received<br/>json_path＋结果摘要；说明本次未生成校对稿
     Note over T,F: 当次回执保留已知结果；磁盘可能仍为RUNNING<br/>本次在导出前返回；export仍要求磁盘成功记录及摘要
 else STOPPED记录保存失败
-    Note over T,F: 已有原始执行错误；本次回执状态已设置STOPPED
-    T->>S: 保存STOPPED及原始error
+    Note over T,F: 已有导致停止的错误；本次回执状态已设置STOPPED
+    T->>S: 保存STOPPED及当前error
     S->>F: save_record()调用原子写入
     F-->>S: I/O错误或中断
     S-->>T: false＋record_error(STOPPED)
-    T-->>C: 原始STOPPED、cloud_outcome和error<br/>另附record_error
-    Note over T,F: 原因来自最初执行失败；保存失败作为附加事实<br/>磁盘可能仍为PREPARING或RUNNING
+    T-->>C: 已知STOPPED、cloud_outcome和error<br/>另附record_error
+    Note over T,F: error保留最终停止原因；保存失败作为附加事实<br/>发生过账号恢复时，auth_recovery_error另保留首次鉴权错误<br/>磁盘可能仍为PREPARING或RUNNING
 end
-Note over C,B: record_error在写入失败后附入当次回执；没有再次补写记录<br/>保持执行占用；失败停止；本图均不自动重试或取消云端任务
-Note over C,F: record_error.phase=save_status<br/>record_error.attempted_status指出失败的保存点<br/>业务异常使用error.phase；本地异常另含error.error_type
+Note over C,B: record_error在写入失败后附入当次回执；没有再次补写记录<br/>记录保存失败即停止后续步骤，保留执行占用<br/>不因保存失败再次识别或取消云端任务
+Note over C,F: record_error.phase=save_status；attempted_status指出失败保存点<br/>恢复阶段错误使用error.phase：restore_console_auth、retry_input或retry_bl<br/>auth_recovery_error.phase固定为首次run_bl；本地异常另含error.error_type
 Note over C,F: scripts/asr_runtime/application/transcription.py::_save_status、transcribe<br/>utils/job_files.py::save_record；utils/files.py::write_json_atomic

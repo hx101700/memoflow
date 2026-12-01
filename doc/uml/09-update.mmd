@@ -8,16 +8,40 @@ participant E as Python bootstrap
 participant W as 本次工作目录
 participant H as web模块
 participant B as 宿主开链接工具
-U->>C: 请求转写，或明确检查／更新此Skill
+U->>C: 请求转写，或明确检查／更新此Skill，可提供新ZIP
+opt 用户提供新ZIP
+    C->>C: 完整解压、核对新包并读取其中的SKILL.md
+    Note over C,S: 暂存与原工作目录分离；此时不替换旧安装
+end
 opt 新录音替换本次旧配置页，或用户明确更新
     alt 填写或预览
-        C->>H: cancel --session 本次活动页面编号
-        H-->>C: 取消或到期结果
+        alt 已核对新ZIP
+            C->>H: 原Python运行暂存新包asr.py<br/>原workspace；cancel --session 本次活动页面编号
+        else 使用当前安装
+            C->>H: cancel --session 本次活动页面编号
+        end
+        H-->>C: 主结果及清理警告；失败恢复路径见图03
+        break 取消失败且服务存活／未知，或记录不可读
+            C->>U: 报告实际错误，保留页面与记录
+        end
         C->>H: 等待原serve退出，释放共享句柄
-        Note over C,H: 响应丢失时读取同一持久结果<br/>保留本次录音路径；已交接或结果无法核实时按实际状态处理
+        Note over C,H: 缺连接或PID已确认退出可由取消入口收尾<br/>清理警告按主结果继续；保留本次录音及回听要求<br/>已交接任务保持原生命周期
     else 人工回听且用户明确要求更新
         C->>U: 请先完成当前校对保存
         C->>S: review-close --job 原编号；等待原review退出
+    end
+end
+break 已核对新ZIP，按手动安装流程完成本次更新
+    C->>S: 等待该安装的全部命令退出，核对资源与工作目录边界
+    C->>S: 用新包重建专用资源目录；重新读取SKILL.md
+    C->>E: 基础Python执行bootstrap --cleanup-old-cache
+    E->>W: 复用原环境、凭据及任务，准备依赖
+    E-->>C: 本次环境准备结果及附带警告
+    alt 环境准备成功
+        C->>U: 按实际版本说明更新结果，继续原请求
+        Note over C,H: 只更新保持空闲；新转写进入图03开页
+    else 环境准备失败
+        C->>U: Skill已更新，环境准备未完成；停止本次业务并修复
     end
 end
 C->>U: 说明将检查更新
@@ -97,13 +121,15 @@ else 安装可继续
         C->>S: 重新读取SKILL.md
         C->>E: 基础Python执行bootstrap --cleanup-old-cache
         E->>W: 准备新版依赖，成功后清理旧下载缓存
-        opt 环境准备成功
-            opt 旧更新器回执缺少说明字段
-                C->>S: 读取已安装manifest版本
-                C->>G: 读取对应版本Release说明
-            end
-            C->>U: 按Release简述变化并附链接<br/>进度消息后继续原请求
+        break 环境准备失败
+            E-->>C: 具体失败回执
+            C->>U: Skill已更新，环境准备未完成<br/>停止本次业务，按错误说明修复
         end
+        opt 旧更新器回执缺少说明字段
+            C->>S: 读取已安装manifest版本
+            C->>G: 读取对应版本Release说明
+        end
+        C->>U: 按Release简述变化并附链接<br/>进度消息后继续原请求
     end
     alt 只检查／更新
         Note over C,U: 完成处理后保持空闲
@@ -111,10 +137,14 @@ else 安装可继续
         opt 本工作目录无匹配当前Skill的环境准备证据
             C->>E: 基础Python执行原bootstrap
             E->>W: 准备该工作目录依赖
+            break 环境准备失败
+                E-->>C: 具体失败回执
+                C->>U: 停止本次业务，按错误说明修复
+            end
         end
         Note over C,W: 日检只表示共享Skill版本；成功准备后复用，不额外doctor
         alt 新转写
-            C->>H: 实际启动serve并保留原进程<br/>宿主可开链接时--no-browser；有本次音频路径时--audio
+            C->>H: 实际启动serve并保留原进程<br/>宿主可开链接时--no-browser；有本次音频路径时--audio<br/>开页前明确要求回听时加--review
             H-->>C: listening、session_id、url、browser_request
             alt 使用no-browser
                 C->>B: 请求打开回执URL一次

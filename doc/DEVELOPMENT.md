@@ -6,7 +6,7 @@
 
 MemoFlow 的目标是从语音生成符合用户习惯、重点要求和指定格式的纪要，并采用用户确认的范例与修改反馈改善后续结果。当前 `asr-transcription` Skill 实现第一阶段：把单个录音转为原始 JSON 和 Word、Excel、Markdown 转写校对稿，并支持已有结果的本机人工回听、文字与说话人修改、独立校验稿导出。第二阶段的个性化纪要生成、偏好存储及反馈学习仍在开发中，当前代码尚未实现。
 
-固定模型为 `qwen-audio-3.1-asr-flash-filetrans`，北京地域，使用官方百炼 CLI（BL）`2.10.5` 临时 OSS 上传。CLI、core、commands、runtime 均由 npm 锁定官方版本。版本比较及升级取舍见 [BL_COMPATIBILITY](BL_COMPATIBILITY.md)。
+固定模型为 `qwen-audio-3.1-asr-flash-filetrans`，北京地域，使用官方百炼 CLI（BL）`2.14.0` 临时 OSS 上传。CLI、core、commands、runtime 均由 npm 锁定官方版本。版本比较及升级取舍见 [BL_COMPATIBILITY](BL_COMPATIBILITY.md)。
 
 | 参与者 | 职责 |
 | --- | --- |
@@ -76,7 +76,7 @@ Python 模块路径相对于 `skills/asr-transcription/scripts/asr_runtime/`，�
 | `application/session.py` | 编辑会话、附件与原生窗口共用音频登记、内存热词导入、预览与交接 |
 | `application/recovery.py` | 正常关闭及下次开页时回收可确认归属的临时文件 |
 | `application/inputs.py` / `rules.py` | 读取输入事实、统一应用模型规则；rules 无 I/O |
-| `application/transcription.py` | 一次执行、任务元信息查询、状态查询和重新导出 |
+| `application/transcription.py` | 任务执行占用、账号鉴权受限恢复、元信息／状态查询和原稿导出 |
 | `application/review.py` | 已有任务的回听会话、版本化校对草稿、音频绑定和校验稿导出 |
 | `application/delivery.py` | 三种 writer 的顺序调用与交付汇总，分别写原稿与校验稿 |
 | `utils/environment.py` / `auth.py` | Runtime、工作区进程环境和运行凭据 |
@@ -101,12 +101,14 @@ Session、ReviewSession、PathPicker 持有实际生命周期；无状态操作�
 | 对象 | 何时创建 | 状态与结束 | 持久数据 |
 | --- | --- | --- | --- |
 | 编辑会话 `session_id` | 启动网页服务时 | 编辑、预览；交接、取消或打开满两小时后结束 | 活动连接信息；成功交接回执；显式取消结果 |
-| 转写任务 `job_id` | 有效预览被代码交接时 | 配置固定；一次执行，结果与记录保留 | 配置/摘要、ASR执行记录、原JSON及音频引用 |
+| 转写任务 `job_id` | 有效预览被代码交接时 | 配置固定；一次执行占用，原进程内可恢复一次账号鉴权 | 配置/摘要、ASR执行记录、原JSON及音频引用 |
 | 回听会话 `ReviewSession` | 为已有 JSON_READY 任务打开回听服务时 | 复用job_id；保存、导出、结束，不改变转写执行状态 | job目录下review草稿、必要播放副本与临时连接 |
 
 转写工单只负责“填写 → 预览”，往返不生成任务编号。前端完成预览展示后登记当前版本；后端可确认“当前预览已就绪”，不把成功校验直接等同页面状态。返回修改先通知后端，成功后才恢复可编辑表单。
 
-`review_enabled` 随工单预览和交接配置保存，不映射为BL参数。成功JSON及执行记录落盘后，true直接返回JSON_READY，由Skill打开人工回听，不调用文档导出或创建文档目录；false沿原流程自动生成三格式原稿。旧任务缺失此可选字段时按false处理，仍可按用户要求用原job_id打开回听。回听开关不影响原JSON和一次执行约束。
+`review_enabled` 随工单预览和交接配置保存，不映射为BL参数。成功JSON及执行记录落盘后，true直接返回JSON_READY，由Skill打开人工回听，不调用文档导出或创建文档目录；false沿原流程自动生成三格式原稿。旧任务缺失此可选字段时按false处理，仍可按用户要求用原job_id打开回听。回听开关不影响原JSON和任务执行占用。
+
+用户在开页前明确要求回听时，Skill使用`serve --review`。Session的`initial_review_enabled`通过`/api/session`提供给前端，仅在没有已有预览时初始化表单；已有预览从其configuration恢复。用户可关闭，最终任务仍取网页确认的review_enabled。初值不写入任务、不增加页面同步接口或交接步骤。
 
 每个成功任务固定对应一份本机校对稿；没有修改时原JSON就是基线，有修改时同一job的 `review/draft.json` 保存最新差异。网页是临时编辑窗口，导出、取消选择、不修改或关闭服务都不删除稿件，后续按同一job恢复。
 
@@ -116,7 +118,9 @@ Session、ReviewSession、PathPicker 持有实际生命周期；无状态操作�
 
 会话有效期为从创建起固定两小时，使用一次计时器及操作时截止时间检查。到期与交接共用状态保护，只有一个终态。没有活动上报、心跳、逐次草稿保存或云端进度轮询。页面通过单向事件连接收到交接、到期或取消结果，呈现结束提示，由用户关闭标签页。
 
-填写或预览期间用户要求取消、明确转写新录音、检查更新或安装新 ZIP，Skill 先用当前对话活动页面的编号运行 `cancel`，等待原 `serve` 退出，再按本次意图继续。新录音按更新、必要的环境准备、带入附件开页顺序执行；确认旧预览才进入交接。Session 在同一状态锁内先原子保存 `cancelled.json`，再发布取消终态；CLI 读取已有交接或取消结果，HTTP 响应丢失后复用原结果。此文件只有取消状态，没有输入内容或连接凭据；正常清理与下次回收均保留它。服务被先行强制结束且没有记录时仍返回无法核实，不把进程结束推断为取消成功。
+填写或预览期间用户要求取消、明确转写新录音、检查更新或安装新 ZIP，Skill 先用当前对话活动页面的编号运行 `cancel`，取得结果并等待原 `serve` 退出，再按本次意图继续。新录音按更新、必要的环境准备、带入附件开页顺序执行；确认旧预览才进入交接。Session 在同一状态锁内先原子保存 `cancelled.json`，再发布取消终态。此文件只有取消状态，没有输入内容或连接凭据；正常清理与下次回收均保留它。
+
+CLI 先读取已有交接或取消结果，连接或 HTTP 失败后再次读取；仍无结果时，仅 `cancel` 调用 `recovery.cancel_stopped_session()`。连接记录不存在，或记录中的 PID 已确认退出时，该入口再次读取终态，保留退出前已完成的交接；仍无终态才保存现有取消记录并调用 `finish_session()` 清理暂存。正常结束、到期或旧残留已清理的编辑服务因此也可收尾，随后继续更新或新录音。服务仍存活、PID 状态未知或记录不可读时保留错误与文件；端口不可达本身不证明服务已结束。`confirm` 不进入此收尾路径，也不创建替代任务。
 
 确认发现原录音变化或无法读取时保留当前预览并拒绝交接，用户可经现有“返回修改”重新选择、校验；无需新事件或状态轮询。音频从本次附件或系统文件窗口登记的原路径读取，Excel 仅在内存解析；交接保存参数与来源引用。取消、到期只清理会话临时记录，原文件和已保存 Key 保留。结束时移除临时连接令牌并关闭服务。已经创建的任务、登录等待和转写不受两小时编辑期限影响。关闭标签页并不能可靠地证明服务结束。
 
@@ -129,14 +133,14 @@ Session、ReviewSession、PathPicker 持有实际生命周期；无状态操作�
 | 文件类别 | 处理与依据 |
 | --- | --- |
 | 输入音频与热词 Excel | 音频直接读取原路径；Excel 内存解析；不产生输入文件副本，原文件不属于清理范围 |
-| 未发布配置与候选回执 | 按所属会话清理 config.json.tmp、config.sha256、候选 receipt；存在执行目录、旧版交付目录或其他归属异常时保留 |
+| 未发布配置与候选回执 | 按所属会话清理 config.json.tmp、config.sha256、候选 receipt；存在执行目录或其他归属异常时保留 |
 | 会话内 Key 暂存 | .env 及 python-dotenv 的同目录临时文件随会话回收；正式运行根 .env 始终保留 |
-| JSON / 文档原子写入临时文件 | 文件名记录 PID。下次 serve 只删除所属进程已结束的临时文件，保留正式 status.json 和成品 |
+| JSON / 文档原子写入临时文件 | 文件名记录 PID。下次serve回收执行与会话目录、原稿输出目录中属于已结束进程的临时文件，保留正式记录和成品；不扫描旧delivery目录 |
 | Python 库临时目录 | serve、review、transcribe、export 使用私有 .runtime/tmp/python-PID-随机值，正常退出清理；死进程目录在下次 serve 回收 |
 | 原录音、mono.flac、原始 JSON、成品、任务与执行占用 | 保留，供执行、核对、状态查询或重导 |
 | 正式 API Key、BL 凭据、安装包缓存及无归属旧文件 | 保留；不扫描系统 Temp 或任意用户目录 |
 
-`connection.json` 保存 port、token、pid、deadline，既用于本机控制，也提供会话回收依据。启动回执的 `cleanup` 返回已回收数量和警告；正常关闭未能完全清理时输出 `cleanup_warning`。会话记录不全、权限不足或会话目录含未知文件时保留并报告；不属于本工具命名规则的旧临时文件保持原样。
+`connection.json` 保存 port、token、pid、deadline，既用于本机控制，也提供会话回收依据。启动回执及已停止会话的取消回执通过 `cleanup` 返回已回收数量和警告；正常关闭未能完全清理时输出 `cleanup_warning`。会话记录不全、权限不足或会话目录含未知文件时保留并报告；不属于本工具命名规则的旧临时文件保持原样。清理警告不改写已完成的取消结果，后续按该阶段主结果继续。
 
 `process_is_running()` 通过 Windows 进程句柄作即时状态查询，权限不足返回未知；不枚举整机进程、不终止别的进程。依据见 [model.md](../skills/asr-transcription/references/model.md#本机进程与临时文件)。
 
@@ -155,7 +159,7 @@ Session、ReviewSession、PathPicker 持有实际生命周期；无状态操作�
 | 预览 | 选项与增强规则、音频探测和 SHA、输出根目录 | 内存预览快照与版本 |
 | 交接 | 预览就绪、截止时间、音频 size/mtime、实际 Windows 命令长度 | 不可变授权配置 |
 | 执行 | 配置协议/摘要、音频完整摘要、当前凭据 | 本次 BL 命令 |
-| 重导 | 已保存成功记录与原始 JSON 摘要 | 固定任务目录的三种文件 |
+| 原稿重导 | 已保存成功记录与原始 JSON 摘要 | 固定任务目录的三种原稿 |
 
 热词从 Excel 去除表头、忽略完全空白行，保留无效单元格及原值供修正。网页行序号按当前数组从 1 连续编号，删除后重排。后端错误的行号在接收时绑定组件稳定键；后续删行时，提示随原词条保留。表格最大高度为 420px，更多行在组件内滚动，表头保持可见。
 
@@ -173,19 +177,27 @@ Excel 使用 BytesIO 在内存读取并填充数据数组，文件不可读、�
 
 API Key 与任务快照分离。`KeyDisplay.vue` 的局部状态持有密码输入；专用受保护请求加载/保存私有 `.env`，配置只记录认证方式。网页可以单独保存 Key，预览前按需保存未提交的修改，执行时读取当前值。保存复用 python-dotenv，在会话目录的 .env 副本完成修改后替换正式 .env，使中断残留具有明确归属。Key 不进入任务配置、日志、聊天或浏览器持久存储。
 
-控制台模式复用当前工作目录的 BL 模型凭据；未知时查询一次本机状态，缺失才登录。两种模式的在线有效性都由实际 BL 调用判断。用户交接时已确认上传范围与可能的费用；登录完成回复“已完成”后，Codex 读取原 BL 结果并执行同一任务，不再次询问业务授权。
+控制台模式复用当前工作目录的BL模型凭据；未知时查询一次本机状态，缺失才进行首次登录。两种模式的在线有效性都由实际BL调用判断。用户交接时已确认上传范围与可能的费用；普通首次login仍在用户回复“已完成”后读取原登录结果，再执行同一任务。运行中的401/InvalidApiKey恢复由transcribe内部自动续行，两种路径都不重复业务确认。
 
-登录从首次调用就采用正常 Windows 桌面执行权限。`check_login_execution_context()` 拒绝已观察到会导致浏览器失败的受限令牌。官方 BL 2.10.5 的 `buildOpenInvocation()` 使用 Windows 命令引用和 `windowsVerbatimArguments` 保留完整 URL；Python 直接调用 `bl auth login --console`，由 BL 打开系统默认浏览器、等待回调并保存凭据。
+登录及账号模式transcribe从首次调用就采用正常Windows网络／桌面执行权限；恢复路径在清除失效Key前检查权限。`check_login_execution_context()` 拒绝已观察到会导致浏览器失败的受限令牌。官方 BL 2.14.0 的 `buildOpenInvocation()` 使用 Windows 命令引用和 `windowsVerbatimArguments` 保留完整 URL；Python 直接调用 `bl auth login --console`，由 BL 打开系统默认浏览器、等待回调并保存凭据。
 
-官方2.10.5的浏览器登录要求text输出；Python使用`--output text`等待原进程，按退出码解释失败，原始登录stderr保留在进程内。BL先注册完成事件再异步打开浏览器，空等返回TIMEOUT，结束却未保存凭据返回GENERAL。成功后单独以JSON查询公开本机状态，区分控制台会话与ASR所需的模型Key；识别和状态命令的JSONL错误仍由explain_cli_error读取末尾根对象并脱敏。
+官方2.14.0的浏览器登录要求text输出；Python使用`--output text`等待原进程，按退出码解释失败，原始登录stderr保留在进程内。BL先注册完成事件再异步打开浏览器，空等返回TIMEOUT，结束却未保存凭据返回GENERAL。成功后单独以JSON查询公开本机状态，区分控制台会话与ASR所需的模型Key；识别和状态命令的JSONL错误仍由explain_cli_error读取末尾根对象并脱敏。
 
-`recognition_arguments()` 统一映射 BL 选项。热词序列化为一个 JSON 参数，上下文使用一个 `--context=<原文>` 参数，子进程采用参数数组与 `shell=False`。交接与执行准备复用同一个命令构造和长度检查；前者允许用户在生成任务前修正超长输入，后者核对即将启动的实际命令。交接不读取 Key 或启动 BL，运行凭据只在执行准备时读取。固定 BL 2.10.5 的即时热词参数仅接受 JSON 文本，没有文件或标准输入入口；规则允许的 2000 条热词不保证都能装入 Windows 的完整命令。来源见 [model.md](../skills/asr-transcription/references/model.md)。
+当前BL在普通成功或错误退出前等待已跟踪的stdout/stderr写入完成，SIGINT路径使用500毫秒短截止；JSON模式不加入纯文本刷新警告。MemoFlow继续等待原进程，不增加输出转交线程或退出补丁。2.14.0还将HTTP200中success=false且带error_code/errorCode/error_msg/errorMsg的业务失败映射到既有错误字段，并支持requestId别名；Python继续读取api_code、message、request_id、http_status，保留HTTP200与CLI退出1的实际组合。固定源码及具体边界见[模型依据](../skills/asr-transcription/references/model.md#bl复用边界)。
+
+`recognition_arguments()` 统一映射 BL 选项。热词序列化为一个 JSON 参数，上下文使用一个 `--context=<原文>` 参数，子进程采用参数数组与 `shell=False`。交接与执行准备复用同一个命令构造和长度检查；前者允许用户在生成任务前修正超长输入，后者核对即将启动的实际命令。交接不读取 Key 或启动 BL，运行凭据只在执行准备时读取。固定 BL 2.14.0 的即时热词参数仅接受 JSON 文本，没有文件或标准输入入口；规则允许的 2000 条热词不保证都能装入 Windows 的完整命令。来源见 [model.md](../skills/asr-transcription/references/model.md)。
 
 官方 core 的 `Client.uploadFile()` 将已解析的 `settings.timeout` 经 `resolveFileUrl()`、`UploadOptions`、`uploadFile()` 传给 `uploadToOSS()`；上传计时器使用该秒数，获取上传凭证仍为15秒。core 的 JSON 请求期限覆盖响应头与 JSON 正文，并在 Node 请求中关闭较短的 undici headers/body 默认期限。上传、提交、轮询、下载与 `--out` 保存均使用官方包。
 
-`WAIT_SECONDS=3600` 用于上传、提交和单次查询；BL 轮询也以该值建立总截止时间，轮询间隔为5秒。`PROCESS_SECONDS=WAIT_SECONDS*2+300=7500` 限制整个 BL 子进程，给上传和轮询各一小时及300秒余量；结果下载没有独立 BL 时限。各阶段可累积，整体上限不是每次请求时限或云端完成保证。`Request timed out.` 是多种请求超时的统一文本，不能从录音大小推断历史失败阶段；未知云端结果仍维持一次尝试约束。本机合约与真实云端验收分开记录。
+`WAIT_SECONDS=3600` 用于上传、提交和单次查询；BL 轮询也以该值建立总截止时间，轮询间隔为5秒。`PROCESS_SECONDS=WAIT_SECONDS*2+300=7500` 限制每次BL识别子进程，给上传和轮询各一小时及300秒余量；结果下载没有独立BL时限。账号恢复登录及其后一次识别另计，不合计在同一个7500秒预算内。各阶段可累积，整体上限不是每次请求时限或云端完成保证。`Request timed out.` 是多种请求超时的统一文本，不能从录音大小推断历史失败阶段；超时不触发账号恢复，未知云端结果仍保留。本机合约与真实云端验收分开记录。
 
-`transcribe --job ID` 读取交接授权，核对协议与当前模型，再独占创建 execution 目录。一次任务只有一次尝试，准备失败也保留占用；重复调用读取既有状态，不自动重试。它约束本地尝试次数，不是云端恰好一次保证。启动后 Codex 持续等待同一进程，直到文档交付或明确失败。
+当前BL在查询返回后以剩余总预算限制尾部睡眠；预算耗尽不再睡眠或开始下一轮。它不为已发出的HTTP请求施加新的轮询截止时间，当前请求仍受其自身timeout与外层7500秒上限约束。
+
+`transcribe --job ID`读取交接授权，核对协议与当前模型，再独占创建execution目录。一个任务只有一次执行占用，准备失败也保留；外部重复调用只读已有状态，不重启流程。首次run_recognition仅在auth_mode=console、http_status=401且code=InvalidApiKey三个条件同时满足时进入一次恢复；其他错误保持停止。Codex持续等待同一进程，成功后按回听开关交付，失败按实际回执处理。
+
+恢复先将首次脱敏错误及run_bl阶段写入可选 `auth_recovery_error`，仍保持RUNNING；保存失败即停止，不清Key或登录。随后 `login_console(reset_model_key=True, progress_stream=sys.stderr)` 先检查Windows权限，再通过BL的config set清本工作目录default.api_key，复用官方auth login和auth status。configured=true后复用原job、配置、命令、音频与结果目录；未转换的原录音再次检查SHA，已生成的mono直接复用，再调用一次run_recognition。第二次调用不进入恢复分支，失败即停止。auth_recovery_error始终保留首次错误，后续失败的error带restore_console_auth、retry_input或retry_bl等实际阶段；不因恢复失败而把既有unknown改称not_started。
+
+自动恢复的WAITING_FOR_LOGIN以ASCII转义JSON写到当前transcribe的stderr，stdout只返回最终回执；用户完成浏览器授权即可自动续行，不等待聊天“已完成”。普通独立login仍保留原提示与交互。登录失败、取消、再次识别失败或记录保存失败均停止；不修改指定.env Key、不为额度/网络或其他401/403恢复，也不因更新Skill自动重登。已停止历史任务的手动凭据修复与新工单操作见errors，不代替运行中的恢复。
 
 额度与计费失败复用 `error_catalog.json` 和 `explain_cli_error()`：按服务精确码给出免费额度、欠费、预算或实际账单状态的中文说明，不依赖CLI退出码4或HTTP状态推断。Skill从原回执读取原因与原任务编号，具体指引统一见[额度与计费提示](../skills/asr-transcription/references/errors.md#额度与计费提示)。两种认证方式共用此路径，不增加前置查余额、自动调整计费、重试、模型切换或新状态；BL未暴露的错误仍保留未知。
 
@@ -199,6 +211,7 @@ API Key 与任务快照分离。`KeyDisplay.vue` 的局部状态持有密码输�
 | `documents_ready=true` | 仅当次CLI导出回执包含：delivery 为 COMPLETE，三格式均完成，不写入执行记录 |
 | `OUTCOME_UNKNOWN` | 读取已有执行目录但记录不可读时合成的查询结果；不是新的持久执行阶段 |
 | `record_error` | 记录写入失败，磁盘可能滞后于当次回执 |
+| `auth_recovery_error` | 触发一次账号恢复的首次401/InvalidApiKey，恢复后仍保留；后续失败另看error |
 
 成功 JSON 记录写入失败时保留 JSON 并在导出前返回。当前没有补签摘要或恢复成功记录入口。`job-status` 只读本地记录，不查询云端或进程存活。[转写流程](UML.md#07-转写流程)展示各方职责，分别保留编辑会话、执行记录和独立交付边界；保存失败导致的当次回执与磁盘滞后见[图08](UML.md#08-记录保存失败)。具体状态与修复见 [errors.md](../skills/asr-transcription/references/errors.md)。
 
@@ -210,7 +223,7 @@ results 唯一解析原始 JSON，三个 writer 共用 Transcript。delivery 把
 
 `export --job` 重导核对配置、磁盘 JSON_READY 及原 JSON 摘要，复用同一 writer、路径和模型，不读取音频、Excel 或 Key，也不调用 BL；此入口只导出原JSON。回听页面导出由原生窗口选择目录，使用 `录音名-reviewed-JOB_ID` 文件名。文件名取 `Path(config["audio"]["name"]).stem[:80]` 与完整job_id，同任务在同目录重导覆盖自己的同名文件；文档标题保留完整源文件名。需保留外部编辑时，用户应先改名或另存已有成品。
 
-Skill按用户所指稿件分派：明确原始稿使用export；明确已校对稿、最新稿或当前正在回听的稿件使用回听页导出。泛称重导且没有活动回听编辑时读取job-status：对JSON_READY任务，review.revision大于0走回听页，review缺失或revision为0表示没有已保存修改，可使用原JSON；草稿状态OUTCOME_UNKNOWN先核对来源，其他执行状态按实际回执处理。它只选择已有入口，不新增导出状态或正文搜索。
+Skill只在用户明确要原始稿／未校对版本时调用export；已校对稿、最新稿及泛称重导统一进入同一job的回听页，已有活动页面保持。没有修改时原JSON就是基线，草稿完整性沿用ReviewSession的现有检查；坏稿阻止打开或导出，不静默回退原稿。revision仅用于保存冲突和磁盘版本查询，不作为导出来源分派依据，也不增加第二层草稿验证或ASR调用。
 
 两类三格式文件的生命周期均在导出后结束，用户可改名、移动或编辑，MemoFlow不再跟踪。`export_documents()`只返回当次COMPLETE／PARTIAL／FAILED和各格式files；实际发生原稿导出时，transcribe或export将其连同documents_ready附入当次CLI回执，不改写ASR记录。开启回听的transcribe没有这些导出字段，成功JSON落盘后仍正常退出0。回听只显示本次提示，不保存导出结果或路径，也不比较导出版本。长期业务数据仅保留音频引用／必要播放副本、原JSON、校对草稿与必要ASR任务记录；旧版本导出记录及用户文件保持原位，不自动删除或迁移。
 
@@ -310,7 +323,7 @@ Codex在更新和本工作目录依赖准备成功后，根据Release正文用�
 
 更新检查只决定安装维护结果，不能把新录音请求改派为确认旧预览。原请求为新转写时，Codex随后实际执行serve，取得listening回执，再按宿主现有方式请求打开URL；这些动作完成后才请用户填写。其他任务或回听页仍在使用共享Skill时允许更新暂缓，保持这些服务并用当前安装继续新录音开页。仅检查或更新Skill的请求完成相应处理后结束。转写/导出的停止条件按对应业务结果解释，不扩展到可恢复更新失败或附带警告。
 
-用户提供新 ZIP 的重新安装由 Codex 使用文件工具完成：先核对完整新包，等待该 Skill 安装的全部命令结束，确认专用资源目录与用户工作目录分离，再用新包重建资源目录。此步骤清除旧代码、旧资源与旧检查记录，适用于没有发行清单的旧安装；非 Skill 文件先核对归属。它不会清理独立工作目录中的环境、凭据、任务或输出。自动更新仍复用当前清单的受管文件覆盖，不增加第二个安装器。
+用户提供新 ZIP 的重新安装由 Codex 使用文件工具完成：先完整解压、核对新包并读取其中的 Skill。有本次配置页需要收尾时，用原工作目录已有的 Python 运行暂存新包 `scripts/asr.py --workspace 原工作目录 cancel --session 原编号`，使旧入口无法恢复的会话也能按上述协议收尾，不先替换安装。取得结果并等待原 `serve` 及该 Skill 安装的其他命令退出后，确认专用资源目录与用户工作目录分离，再用新包重建资源目录并执行 `bootstrap --cleanup-old-cache`。此步骤清除旧代码、旧资源与旧检查记录，适用于没有发行清单的旧安装；非 Skill 文件先核对归属。它不会清理独立工作目录中的环境、凭据、任务或输出。自动更新仍复用当前清单的受管文件覆盖，不增加第二个安装器。
 
 这属于 MemoFlow 从v0.1.2起提供的安装更新协议。[OpenAI Skill 文档](https://learn.chatgpt.com/docs/build-skills)说明 Skill 的脚本与资源结构，并推荐使用插件分发可复用能力；[工作区插件管理](https://learn.chatgpt.com/docs/enterprise/plugin-management)的每日市场同步由宿主管理。普通 ZIP Skill 的每日下载覆盖不是该平台保证，本项目通过上述入口实现。v0.1.0/v0.1.1先通过新ZIP获得入口和清单，再获取后续更高的正式版本；发布者继续提供两个ZIP即可。
 
@@ -373,6 +386,8 @@ npm ci
 
 上述PATH只影响当前PowerShell进程。接续已有环境时重新设置这几个路径变量即可。`MEMOFLOW_BL_CONTRACT_WORKSPACE`应指向已安装当前固定BL的工作目录；缺失时部分合约会跳过，不能写成完整通过。`tests/support.py`的默认目录按BAILIAN_VERSION生成为`.runtime/bl-<版本>-workspace`；新机器应显式设置。环境和进程合约需要正常Windows执行权限，受限令牌下的拒绝访问应按权限说明处理。
 
+识别和上传合约的本机服务共用`tests.support.create_fetch_test_server()`，使用系统分配的空闲端口并跳过WHATWG Fetch禁止端口；弃用监听在选定或绑定失败后释放。测试失败摘要包含实际接口，绑定错误直接报告。这是测试资源选择，不改变BL调用次数或生产网络。登录合约以完整URL、实际凭据落盘和独立状态查询验证成功，不要求CLI退出前同进程模拟浏览器已收到响应。
+
 按变更范围选择检查，完整发布复核采用：
 
 ```powershell
@@ -415,7 +430,7 @@ Python 安装器继续按锁定版本准备依赖。先并行采样 PyPI 与阿�
 
 首次安装 BL 时，`rank_npm_registries()` 复用 `_sample_download()` 比较 npm 官方源与 npmmirror 的固定 BL 包前缀。正文采样窗口从响应就绪后开始，评分包含连接等待。`_install_bailian()` 按顺序每源至多调用一次原生 `npm ci`，由 `--registry` 切换下载位置，保留锁定版本及 integrity；`fetch-retries=2` 与 `prefer-offline` 分别交给 npm 处理有限重试和缓存复用。正常下载没有额外总时限。
 
-BL 安装资源只有 `scripts/bailian/package.json` 与 `package-lock.json`，由 npm 下载官方 `2.10.5` 包及锁定依赖。安装检查要求当前固定版本；版本不匹配时按 [错误说明](../skills/asr-transcription/references/errors.md#常见问题处理)仅重新安装工作目录的 BL，凭据及任务位于独立目录。两个发行包均使用同一套官方依赖锁。
+BL 安装资源只有 `scripts/bailian/package.json` 与 `package-lock.json`，由 npm 下载官方 `2.14.0` 包及锁定依赖。安装检查要求当前固定版本；版本不匹配时按 [错误说明](../skills/asr-transcription/references/errors.md#常见问题处理)仅重新安装工作目录的 BL，凭据及任务位于独立目录。两个发行包均使用同一套官方依赖锁。
 
 `run_installer()` 可将 stdout 写入调用方持有的临时文件，stderr 仍逐行写入安装日志和进度。BL 安装从 npm `--json` 的 `error.code` 判断是否换源：已识别连接、请求/正文超时、404/408/429/5xx、下载校验错误可以切换；权限、磁盘、锁冲突、未知错误或无法解析的结果立即停止。临时 JSON 关闭后删除，无需新的持久状态或日志解析器。第二次 ci 重建的是本次新安装目录，已有冲突安装仍由 bootstrap 在开始前拒绝。两源失败保留 bootstrap.log；缓存复用不等于文件断点续传，这些策略不扩展为云端转写重试。
 

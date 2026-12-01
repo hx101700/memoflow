@@ -4,10 +4,11 @@ import hashlib
 import io
 import json
 import os
+import sys
 import threading
 import wave
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,12 +19,12 @@ from asr_runtime.__main__ import main
 from asr_runtime.utils.auth import read_api_key
 from asr_runtime.utils.bailian import BailianFailure
 from asr_runtime.utils.environment import SetupError
-from asr_runtime.utils.media import probe_audio
+from asr_runtime.utils.media import convert_to_mono, probe_audio
 from asr_runtime.application.session import Session
 from asr_runtime.application.recovery import finish_session
 from asr_runtime.application.review import ReviewSession
 from asr_runtime.application.transcription import export_job, job_status, transcribe
-from asr_runtime.utils.job_files import save_record
+from asr_runtime.utils.job_files import prepare_result, save_record
 from asr_runtime.utils.files import file_fingerprint
 from tests.support import RuntimeTestCase
 
@@ -111,6 +112,187 @@ class TranscriptionTests(RuntimeTestCase):
         self.output_path(command.argv).write_text(
             json.dumps(transcript_result(), ensure_ascii=False), encoding="utf-8"
         )
+
+    @staticmethod
+    def invalid_model_key(request_id="first-auth-failure"):
+        """构造只含合成证据的账号模型Key拒绝结果。"""
+        return BailianFailure({"source": "cli", "code": "InvalidApiKey", "http_status": 401,
+                               "request_id": request_id, "explanation": "合成模型Key已失效"}, started=True)
+
+    def test_console_auth_recovery_preserves_evidence_and_resumes_same_job(self):
+        """验证先保存原错误再恢复登录，同任务续转一次且stdout只有最终JSON。"""
+        job_id, config = self.make_job(auth_mode="console", review_enabled=True, enhancement="both")
+        config_path = self.runtime.path(f".state/jobs/{job_id}/config.json")
+        config_bytes = config_path.read_bytes()
+        first_error = self.invalid_model_key()
+        status_path = config_path.parent / "execution/status.json"
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        def recognize(runtime, command, private):
+            """首次返回鉴权拒绝，后续保存合成成功JSON。"""
+            if self.cli.call_count == 1:
+                raise first_error
+            self.write_result(runtime, command, private)
+
+        def restore_step(runtime, command, private, **options):
+            """在每个登录步骤核对首次错误已持久保存，并返回合成凭据状态。"""
+            saved = json.loads(status_path.read_bytes())
+            self.assertEqual(saved["status"], "RUNNING")
+            self.assertEqual(saved["auth_recovery_error"], {**first_error.report, "phase": "run_bl"})
+            return json.dumps({"api_key": {"masked": "synthetic"}}) if "status" in command.argv else ""
+
+        self.cli.side_effect = recognize
+        with patch("asr_runtime.utils.bailian.check_login_execution_context") as permission, \
+                patch("asr_runtime.utils.bailian._run_bl", side_effect=restore_step) as recovery, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            result = main(["--workspace", str(self.runtime.workspace), "transcribe", "--job", job_id])
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(result, 0)
+        self.assertEqual(report["status"], "JSON_READY")
+        self.assertEqual(report["auth_recovery_error"], {**first_error.report, "phase": "run_bl"})
+        self.assertNotIn("error", report)
+        self.assertEqual(self.cli.call_count, 2)
+        self.assertEqual(self.cli.call_args_list[0], self.cli.call_args_list[1])
+        self.assertEqual(recovery.call_count, 3)
+        permission.assert_called_once()
+        self.assertTrue(stderr.getvalue().isascii())
+        progress = json.loads(stderr.getvalue())
+        self.assertEqual(progress["status"], "WAITING_FOR_LOGIN")
+        self.assertIn("自动继续", progress["message"])
+        self.assertNotIn("回到Codex", progress["message"])
+        self.assertEqual(config_path.read_bytes(), config_bytes)
+        self.assertEqual(read_api_key(self.runtime), self.secret)
+        self.assertEqual(job_status(self.runtime, job_id)["auth_recovery_error"], report["auth_recovery_error"])
+        self.assertEqual(transcribe(self.runtime, job_id)["status"], "JSON_READY")
+        self.assertEqual(self.cli.call_count, 2)
+
+    def test_second_recognition_failure_stops_without_another_auth_recovery(self):
+        """验证二次鉴权或进程启动失败不再恢复，并保留首次调用事实。"""
+        failures = [self.invalid_model_key("second-auth-failure"), BailianFailure(
+            {"source": "local", "code": "LOCAL_PROCESS_START_FAILED", "explanation": "合成启动失败"}, started=False)]
+        for failure in failures:
+            with self.subTest(code=failure.report["code"]):
+                job_id, _ = self.make_job(auth_mode="console")
+                self.cli.reset_mock(side_effect=True)
+                self.cli.side_effect = [self.invalid_model_key(), failure]
+                with patch("asr_runtime.application.transcription.login_console", return_value={"configured": True}) as login:
+                    report = transcribe(self.runtime, job_id)
+                self.assertEqual(report["status"], "STOPPED")
+                self.assertEqual(report["cloud_outcome"], "unknown")
+                self.assertEqual(report["error"], {**failure.report, "phase": "retry_bl"})
+                self.assertEqual(report["auth_recovery_error"]["request_id"], "first-auth-failure")
+                self.assertEqual(job_status(self.runtime, job_id)["auth_recovery_error"], report["auth_recovery_error"])
+                login.assert_called_once_with(self.runtime, reset_model_key=True, progress_stream=sys.stderr)
+                transcribe(self.runtime, job_id)
+                self.assertEqual(self.cli.call_count, 2)
+
+    def test_other_errors_and_api_key_mode_do_not_recover_or_resubmit(self):
+        """验证指定Key、网络、额度及其他鉴权结果都保持一次识别边界。"""
+        for mode, status, code in (("api_key", 401, "InvalidApiKey"), ("console", 401, "AccessDenied"),
+                                   ("console", 403, "InvalidApiKey"), ("console", 429, "Throttling.AllocationQuota"),
+                                   ("console", None, "LOCAL_WAIT_INTERRUPTED")):
+            with self.subTest(mode=mode, status=status, code=code):
+                job_id, _ = self.make_job(auth_mode=mode)
+                self.cli.reset_mock(side_effect=True)
+                self.cli.side_effect = BailianFailure({"source": "cli", "http_status": status,
+                                                       "code": code, "explanation": "合成请求失败"}, started=True)
+                with patch("asr_runtime.application.transcription.login_console") as login:
+                    report = transcribe(self.runtime, job_id)
+                self.assertEqual(report["status"], "STOPPED")
+                self.assertEqual(report["error"]["phase"], "run_bl")
+                self.assertNotIn("auth_recovery_error", report)
+                self.cli.assert_called_once()
+                login.assert_not_called()
+
+    def test_auth_error_record_failure_stops_before_credentials_change(self):
+        """验证首次鉴权错误无法落盘时停止，不清凭据或继续提交。"""
+        job_id, _ = self.make_job(auth_mode="console")
+        self.cli.side_effect = self.invalid_model_key()
+
+        def reject_auth_record(directory, report):
+            """保存先前状态，仅拒绝新增鉴权错误记录。"""
+            if "auth_recovery_error" in report:
+                raise OSError("synthetic record failure")
+            save_record(directory, report)
+
+        with patch("asr_runtime.application.transcription.save_record", side_effect=reject_auth_record), \
+                patch("asr_runtime.application.transcription.login_console") as login:
+            report = transcribe(self.runtime, job_id)
+        self.assertEqual(report["status"], "STOPPED")
+        self.assertEqual(report["cloud_outcome"], "unknown")
+        self.assertEqual(report["auth_recovery_error"]["code"], "InvalidApiKey")
+        self.assertEqual(report["record_error"]["attempted_status"], "RUNNING")
+        login.assert_not_called()
+        transcribe(self.runtime, job_id)
+        self.cli.assert_called_once()
+
+    def test_auth_recovery_failure_or_missing_model_key_stops_resubmission(self):
+        """验证恢复异常及缺少模型Key时停止，且不误报最初BL尚未启动。"""
+        for failure in (None, SetupError("合成桌面权限不足"), BailianFailure(
+                {"source": "local", "code": "LOCAL_PROCESS_START_FAILED", "explanation": "合成登录启动失败"}, started=False)):
+            with self.subTest(failure=type(failure).__name__):
+                job_id, _ = self.make_job(auth_mode="console")
+                self.cli.reset_mock(side_effect=True)
+                self.cli.side_effect = self.invalid_model_key()
+                with patch("asr_runtime.application.transcription.login_console", side_effect=failure,
+                           return_value={"configured": False}) as login:
+                    report = transcribe(self.runtime, job_id)
+                self.assertEqual(report["status"], "STOPPED")
+                self.assertEqual(report["cloud_outcome"], "unknown")
+                self.assertEqual(report["error"]["phase"], "restore_console_auth")
+                self.assertEqual(report["auth_recovery_error"]["phase"], "run_bl")
+                self.assertEqual(job_status(self.runtime, job_id)["auth_recovery_error"], report["auth_recovery_error"])
+                login.assert_called_once()
+                self.cli.assert_called_once()
+
+    def test_original_audio_changed_during_login_is_not_resubmitted(self):
+        """验证恢复期间同大小同时间的录音替换仍被摘要检查拒绝。"""
+        job_id, config = self.make_job(auth_mode="console")
+        source = Path(config["audio"]["path"])
+        self.cli.side_effect = self.invalid_model_key()
+
+        def restore_auth(*args, **kwargs):
+            """模拟授权成功前原录音内容改变而文件属性保持。"""
+            before = source.stat()
+            source.write_bytes(source.read_bytes()[:-1] + b"x")
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return {"configured": True}
+
+        with patch("asr_runtime.application.transcription.login_console", side_effect=restore_auth):
+            report = transcribe(self.runtime, job_id)
+        self.assertEqual(report["status"], "STOPPED")
+        self.assertEqual(report["error"]["phase"], "retry_input")
+        self.assertEqual(report["cloud_outcome"], "unknown")
+        self.assertIn("再次转写前", report["message"])
+        self.cli.assert_called_once()
+
+    def test_auth_recovery_reuses_mono_without_conversion_or_result_directory_creation(self):
+        """验证恢复后复用已生成单声道副本与结果目录，不依赖原录音仍在。"""
+        job_id, config = self.make_job(auth_mode="console", channels=2, review_enabled=True)
+        source = Path(config["audio"]["path"])
+
+        def recognize(runtime, command, private):
+            """首次模拟Key拒绝，第二次使用原命令写出结果。"""
+            if self.cli.call_count == 1:
+                raise self.invalid_model_key()
+            self.write_result(runtime, command, private)
+
+        def restore_auth(*args, **kwargs):
+            """模拟授权时原录音移走，保留已准备好的副本。"""
+            source.unlink()
+            return {"configured": True}
+
+        self.cli.side_effect = recognize
+        with patch("asr_runtime.application.transcription.login_console", side_effect=restore_auth), \
+                patch("asr_runtime.application.transcription.convert_to_mono", wraps=convert_to_mono) as convert, \
+                patch("asr_runtime.application.transcription.prepare_result", wraps=prepare_result) as prepare:
+            report = transcribe(self.runtime, job_id)
+        self.assertEqual(report["status"], "JSON_READY")
+        convert.assert_called_once()
+        prepare.assert_called_once()
+        self.assertEqual(self.cli.call_count, 2)
+        self.assertEqual(self.cli.call_args_list[0], self.cli.call_args_list[1])
+        self.assertTrue(self.runtime.path(f".state/jobs/{job_id}/execution/mono.flac").is_file())
 
     def test_handoff_authorization_executes_without_a_second_flag(self):
         """验证交接授权直接用于执行，配置阶段不再单独索取授权。"""
