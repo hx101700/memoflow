@@ -10,7 +10,7 @@
 
 MemoFlow is a set of Skills for interactive recording transcription and self-learning minutes generation, designed for meeting transcription, content production, and call analysis. You provide a recording, choose the options you need, and hand the confirmed settings to Codex. The Skill calls Alibaba Cloud Model Studio's ASR service and produces transcript drafts in Word, Excel, and Markdown. Later, MemoFlow will learn from reviewed transcripts, feedback, and formatted reference minutes to generate polished minutes that follow your working style.
 
-![Providing a recording in Codex and opening the MemoFlow configuration page](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/codex-workflow.png)
+![Example of a request in Codex to transcribe and review a recording, with the recording selected and review enabled in MemoFlow](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/codex-workflow.en.png)
 
 ## About MemoFlow
 
