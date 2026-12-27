@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick } from "vue";
-import { ElAlert, ElButton, ElInput, ElTable, ElTableColumn, ElUpload } from "element-plus";
+import { computed, markRaw, nextTick } from "vue";
+import { ElAlert, ElButton, ElInput, ElTable, ElTableColumn, ElText, ElUpload } from "element-plus";
 import type { UploadFile } from "element-plus";
 import { Delete, DocumentAdd, Download, Plus } from "@element-plus/icons-vue";
 import type { EditorIssue, EditorRow, HotwordField, ImportState, Language, Model } from "../types";
@@ -15,8 +15,11 @@ const emit = defineEmits<{
   import: [files: readonly File[]]; download: []; add: []; remove: [key: number];
   change: [key: number, field: HotwordField, value: string];
 }>();
+// 只让 ElTable 监听行的增删和替换，避免每次输入都深度遍历整表。浅拷贝中的行仍由各单元格响应式读取。
+const tableRows = computed(() => markRaw(props.rows.slice()));
 const rowIssues = computed(() => {
   const grouped = new Map<number, EditorIssue[]>();
+  if (!props.validation.issues.length) return grouped;
   const numbers = new Map(props.rows.map(row => [row.key, row.row]));
   for (const issue of props.validation.issues) {
     const number = issue.key === undefined ? undefined : numbers.get(issue.key);
@@ -80,12 +83,14 @@ defineExpose({ focusRow });
     <div class="hotword-toolbar">
       <ElUpload :auto-upload="false" :show-file-list="false" :file-list="[]" :limit="1" accept=".xlsx"
         :disabled="disabled" :on-change="selected" :on-exceed="exceeded">
-        <ElButton text :icon="DocumentAdd" :disabled="disabled" :loading="imported.status === 'importing'">{{ t('importHotwords') }}</ElButton>
+        <ElButton text bg :icon="DocumentAdd" :disabled="disabled" :loading="imported.status === 'importing'">{{ t('importHotwords') }}</ElButton>
       </ElUpload>
-      <ElButton text :icon="Download" :disabled="templateDisabled" :loading="downloading" @click="emit('download')">{{ t('template') }}</ElButton>
+      <ElButton text bg :icon="Download" :disabled="templateDisabled" :loading="downloading" @click="emit('download')">{{ t('template') }}</ElButton>
+      <ElText v-if="imported.name && imported.status === 'ready'" truncated class="hotword-source">
+        {{ t('importedHotwords', { name: imported.name }) }}
+      </ElText>
+      <span v-else class="subtle">{{ t('hotwordLimit', { size: fileLimit }) }}</span>
     </div>
-    <p class="helper">{{ t('hotwordHelp', { count: limit }) }} {{ t('hotwordLimit', { size: fileLimit }) }}</p>
-    <p v-if="imported.name && imported.status === 'ready'" class="helper">{{ t('importedHotwords', { name: imported.name }) }}</p>
     <ElAlert v-if="message || validation.issues.length" id="hotword-issues" tabindex="-1" type="error" :closable="false" show-icon class="hotword-notice"
       :title="message || t('hotwordIssues')">
       <ul v-if="generalIssues.length" class="error-details">
@@ -95,43 +100,45 @@ defineExpose({ focusRow });
       </ul>
     </ElAlert>
     <ElAlert v-for="(warning, index) in validation.warnings" :key="index" :title="localize(warning, language)" type="warning" :closable="false" show-icon class="hotword-notice" />
-    <ElTable :data="rows" row-key="key" :row-class-name="rowClassName" :header-cell-style="{ fontWeight: '600' }" border max-height="420" class="hotword-table"
+    <ElTable :data="tableRows" row-key="key" :row-class-name="rowClassName" :header-cell-style="{ fontWeight: '600' }" border max-height="420" class="hotword-table"
       :empty-text="t('hotwordEmpty')" :aria-label="t('hotwordFile')">
-      <ElTableColumn prop="row" :label="t('rowNumber')" width="66" align="center" />
+      <ElTableColumn prop="row" :label="t('rowNumber')" width="54" align="center" />
       <!-- @vue-generic {EditorRow} -->
-      <ElTableColumn :label="t('textColumn')" min-width="190" header-align="center">
+      <ElTableColumn :label="t('textColumn')" min-width="90" header-align="center">
         <template #default="{ row }">
           <ElInput :id="`hotword-${row.row}-text`" :model-value="String(row.text ?? '')" :disabled="disabled"
             :aria-label="t('hotwordCell', { row: row.row })" :aria-invalid="cellIssues(row.row, 'text').length > 0"
             :aria-describedby="cellIssues(row.row, 'text').length ? `hotword-${row.row}-text-errors` : undefined"
             @update:model-value="emit('change', row.key, 'text', $event)" />
+          <!-- 报错共用宽列，输入框通过 aria-describedby 关联各自的原因。 -->
           <div v-if="cellIssues(row.row, 'text').length" :id="`hotword-${row.row}-text-errors`">
             <p v-for="(issue, index) in cellIssues(row.row, 'text')" :key="index" class="field-error">{{ localize(issue.message, language) }}</p>
           </div>
-        </template>
-      </ElTableColumn>
-      <!-- @vue-generic {EditorRow} -->
-      <ElTableColumn :label="t('weightColumn')" min-width="125" header-align="center">
-        <template #default="{ row }">
-          <ElInput :id="`hotword-${row.row}-weight`" :model-value="String(row.weight ?? '')" :disabled="disabled" inputmode="numeric" :input-style="{ textAlign: 'center' }"
-            :aria-label="t('weightCell', { row: row.row })" :aria-invalid="cellIssues(row.row, 'weight').length > 0"
-            :aria-describedby="cellIssues(row.row, 'weight').length ? `hotword-${row.row}-weight-errors` : undefined"
-            @update:model-value="emit('change', row.key, 'weight', $event)" />
           <div v-if="cellIssues(row.row, 'weight').length" :id="`hotword-${row.row}-weight-errors`">
             <p v-for="(issue, index) in cellIssues(row.row, 'weight')" :key="index" class="field-error">{{ localize(issue.message, language) }}</p>
           </div>
         </template>
       </ElTableColumn>
+      <!-- @vue-generic {EditorRow} -->
+      <ElTableColumn :label="t('weightColumn')" width="88" header-align="center">
+        <template #default="{ row }">
+          <ElInput :id="`hotword-${row.row}-weight`" :model-value="String(row.weight ?? '')" :disabled="disabled" inputmode="numeric" :input-style="{ textAlign: 'center' }"
+            :aria-label="t('weightCell', { row: row.row })" :aria-invalid="cellIssues(row.row, 'weight').length > 0"
+            :aria-describedby="cellIssues(row.row, 'weight').length ? `hotword-${row.row}-weight-errors` : undefined"
+            @update:model-value="emit('change', row.key, 'weight', $event)" />
+        </template>
+      </ElTableColumn>
       <template #append><ElButton text class="add-hotword-row" :icon="Plus" :disabled="disabled" @click="addRow">{{ t('addHotword') }}</ElButton></template>
       <!-- @vue-generic {EditorRow} -->
-      <ElTableColumn width="80" :label="t('actions')" align="center">
+      <ElTableColumn width="68" :label="t('actions')" align="center">
         <template #default="{ row }">
-          <ElButton text :icon="Delete" :disabled="disabled" :aria-label="t('removeHotword', { row: row.row })" @click="emit('remove', row.key)" />
+          <ElButton text circle :icon="Delete" :title="t('removeHotword', { row: row.row })" :disabled="disabled" :aria-label="t('removeHotword', { row: row.row })" @click="emit('remove', row.key)" />
         </template>
       </ElTableColumn>
     </ElTable>
-    <div class="hotword-footer">
-      <span class="helper">{{ t('hotwordRows', { count: rows.length }) }}</span>
+    <div class="hotword-footer subtle">
+      <span>{{ t('hotwordHelp') }}</span>
+      <span>{{ t('hotwordUsage', { count: rows.length, limit: limit.toLocaleString(language) }) }}</span>
     </div>
   </div>
 </template>

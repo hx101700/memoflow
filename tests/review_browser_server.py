@@ -52,7 +52,7 @@ def make_review_job(workspace: Path) -> tuple[Runtime, str]:
             "review_enabled": True,
         })
         session.preview_ready(preview["validation_id"])
-        receipt = session.confirm()
+        receipt = session.confirm(preview["validation_id"])
     finally:
         session.cleanup()
         finish_session(runtime, session.session_id)

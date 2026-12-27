@@ -1,32 +1,22 @@
 # 当前开发检查点
 
-更新：2026-12-01。用户已明确授权正式发布，[v0.1.7](https://github.com/hx101700/memoflow/releases/tag/v0.1.7)已发布并设为latest，固定BL2.14.0。标签提交593e17b，包含主要实现9094dd6与交接文档；dev/master已同步。发布复用已验收草稿、中英文说明与双包，附件大小和摘要回读一致，历史版本及附件保持。
+2026-12-28，MemoFlow v0.1.8 发行基线。百炼 CLI 固定为 2.28.0，已完成 [R11–R25 重构](REVIEW.md#2026-12-27-全项目审查)、双语界面与示意图更新。发版范围为依次同步 dev、master，发布同一提交的双包。公开状态与附件见 [GitHub Releases](https://github.com/hx101700/memoflow/releases)。
+
+## 接续重点
+
+- 已确认并实施预览确认码、受管 BL 升级及首次登录等待回调。保留现有独立工具入口。用户要求流程与设计范式的改变先讨论，后实施。
+- v0.2.0 将尝试热词和部分上下文学习。候选流程见 [工具调用与产品决策](REVIEW.md#codex-的工具调用与产品决策)，尚未实施。ChatGPT 独立对话中的本机运行、页面与授权回调仍待验证。
+- 实机复核重点是 Windows 目录占用及北京账号首次建 Key。见 [ISSUES](ISSUES.md)。
 
 ## 当前实现与决定
 
-- 取消入口在连接失败且无持久结果时调用cancel_stopped_session：连接已清理，或记录中的PID确定退出，才重新核对交接、保存本次cancelled并复用暂存清理。活进程/未知状态/不可读记录仍报错；confirm不走此分支。正常取消与已交接恢复保持。手动ZIP先解压核对，用新入口+原workspace/Python收尾，等旧命令退出再替换安装；成功后继续更新与用户原转写/回听要求。
-- BL固定官方2.14.0，来源5ef7a89adc4437aac7c8cf122428f0148c59973b；六版29条变化见BL_COMPATIBILITY。MemoFlow、根锁和BL运行包元数据统一为0.1.7，release/NOTES双语稿已含中文路径修复和仅属本机合约测试的端口修正。
-- 用户开页前明确要求回听时，Skill调用serve --review，包含“需要校验”“转写后校对”等表达；准备环境和关闭旧配置页时保留本次要求，没有可读音频路径也保留该参数。/api/session.initial_review_enabled只初始化无预览的表单；用户可关闭，预览刷新和交接以最终configuration.review_enabled为准。用户明确不要求同步已经打开的页面。
-- 回听on先保存JSON后开页，off自动原稿。一job一持久draft，导出是一次性产物。只明确原稿才export，其余重新导出同job当前回听稿；R08统一准备和R09首次未接入服务策略保持。
-- 新的鉴权例外：当前transcribe首次识别仅在console模式、HTTP401且InvalidApiKey时，先保存auth_recovery_error，再由BL清空本工作目录失效模型Key、官方登录和本地status确认；授权成功同job自动再识别一次。用户只完成浏览器授权，Codex持续等待原进程。第二次失败、登录/权限/记录/输入复核失败停止；其他错误及指定.env Key不自动恢复。无新任务、状态文件、通用重试循环或并行清Key操作。
-- 修正文档的模型不匹配恢复入口、部分导出重复追问，图02受管锁条件、图06重开回听页、图09环境失败停止，以及README先校对后交付的顺序。缩减重复图注，预选字段与调用同步相关图，保持共享主题。
-- asr.py公共JSON ASCII转义、HTTP/文件UTF8保持；中文结尾路径两项真实回归已通过。回听说明按用户指定文案，2小时加粗；三张README配置/预览/回听示意图已覆盖旧图，未留下第二套现行图片。
-- 账号模式使用BL保存的模型Key，指定Key模式读取.env。用户补充另一台旧机从未重新授权、云端旧Key已全部删除；更新Skill保留凭据，新建云Key不会自动替换旧机配置。已补按auth_mode解释及自动恢复；旧历史STOPPED任务仍保留原占用，不在更新时自动扫描/重启。
+- 从 2.14.0 到 2.28.0 共 19 版、107 条上游更新。版本、提交、逐项影响及复用决定见 [BL 兼容审查](BL_COMPATIBILITY.md)。原模型、临时 OSS、热词和上下文、说话人、轮询与原始 JSON 交付方式保持。
+- 已保存的模型 Key 或中国站北京控制台会话均能进入账号转写。模型 Key 缺失时，由 BL 在已确认的首次识别中创建并保存。账号登录及识别准备按需固定工作目录的北京地址，指定 Key 继续使用网页保存的 `.env` 与显式地址。环境准备和回听不改账号配置。
+- 首次账号识别明确返回 HTTP 401 和 `InvalidApiKey` 时，保留首次错误并等待官方浏览器授权，原进程最多再识别一次。手动修复已停止任务的凭据用 `login --reset-model-key`，不重启历史任务。两种登录均在写入前检查原配置文件，子进程隔离 `BAILIAN_PRE`，代理和证书照常继承。
+- 编辑会话仍需用户发回预览确认消息才交接。开页前要求校验则预选回听，最终以预览确认值为准。每个已完成任务保留一份本机校对稿。开启回听后按需导出，未开启时自动生成原稿。R08 保持统一环境准备，R09 按用户决定暂缓。其他问题见 [ISSUES](ISSUES.md)。
 
-## 验证
+## 验证与交付
 
-- v0.1.7最终：Python613项通过277.994秒、无跳过；前端78项、Vue类型/构建、mypy36源文件、UML工具类型、Skill格式、文档链接通过。Edge整套4项通过、配置页1项120秒总时限取消；原时限独立复跑通过55.261秒。首轮Python613项中1项要求一秒内至少两次查询而失败；按官方剩余时限轮询契约改为至少读取一次非终态，保留超时/单次提交/无结果断言，18项合约及上述最终全量通过。未为此修改生产超时或重试。
-- 本轮取消回归：先复现正常server_close后cancel报连接不可用；修复后会话控制/回收/附件38项通过9.722秒，并发/交接/网页启动/打包46项通过21.275秒；mypy31源文件通过。包内新入口用既有Python为已结束页面取消两次，随后serve --review返回HTTP200及开启初值，取消退出0，全程无job或云调用。日志位于.runtime/cancel-update-20261201-*。
-- 12月1日本轮：test_initial_audio 9项通过3.760秒；定向Edge测试1项通过，验证预选、预览刷新及关闭后的最终任务设置；Skill格式、25份文档193个链接通过。未改Python/前端实现与UML关系，沿用既有serve --review协议。截图没有实际启动命令和包版本，不能据此确定用户机器漏传参数还是使用旧包。
-- 本次账号恢复实现后Python完整609项通过187.562秒（.runtime/auth-recovery-20261130-python-full.log），无跳过；后续仅精简结果解析错误文字，转写/交付63项通过19.193秒。mypy36源文件通过。前端未改，沿用此前78项、Vue类型/构建与5项Edge结果。
-- Edge5项通过70.531秒，覆盖回听预选、用户关闭、预览刷新及最终关闭任务；日志.runtime/initial-review-20261130-browser.log。相关8张UML及双语README两主题渲染通过，文档链接/Skill格式/差异检查通过。
-- 本机真实官方登录后，同一账号模式凭据、公开6.228秒样例：BL2.10.1强制北京DashScope、2.14.0相同端点、2.14.0使用保存Profile端点三次均成功；另经MemoFlow完整转写返回JSON_READY/COMPLETE、三格式READY。
-- 诊断阶段，隔离的合成无效Key在本地被识别为已配置，但真实请求返回401/InvalidApiKey，未生成结果。该证据定位到凭据失效；随后按用户要求实现上文的单次自动恢复，端点和预检保持。证据.runtime/auth-endpoint-20261130/；真实凭据只在忽略的测试工作区，不入Git/ZIP。
-- 真实自动恢复在独立测试Profile使用无效合成Key触发401，随后用户在系统浏览器完成官方授权；原transcribe自动续转为JSON_READY/COMPLETE，只有一个job，首次401记录保持，无需聊天回复或再次命令。复用已安装Node/BL二进制，正常测试工作区凭据未改；证据.runtime/auth-recovery-live-20261130/.asr-transcription/diagnostic-summary.json。
-- 两包源码/README逐字、CRC、固定文件集与运行时SHA通过；包内bootstrap复用、doctor、serve --review描述、HTTP200、取消/退出0通过。最后只删去结果解析器中误导性的“未重新转写”尾句，重打包并核对；当前摘要见ACCEPTANCE与.runtime/auth-recovery-20261130-packages-final.json。
-
-## 交付及未闭环
-
-已发布包为dist/release-v0.1.7/asr-transcription.zip与asr-transcription-lite.zip。两包源码/README字节、CRC、固定清单与运行时摘要已核对；包内bootstrap复用、doctor、网页版本0.1.7/HTTP200、回听预选及取消退出通过。Release ID464555506，正式发布回执.runtime/v0.1.7-publish-receipt.json，包摘要见.runtime/v0.1.7-package-check.json与ACCEPTANCE。此前候选目录为先前批次。开发文档/图/测试/数据均排除；用户已安装副本保持，既有v0.1.0至v0.1.6和附件均保留。后续开发从dev继续，保持已发布标签与附件不变。
-
-新版本当前转写流程会自动恢复上述401；旧机仍需安装本候选并验证，当前实测不等于已在该机执行。此前浏览器打不开的分享隐藏了工具结果，具体权限/网络根因未定。真实测试仅用官方公开短音频，不构成长录音准确率或Office逐页视觉验收。现行问题见ISSUES，历史证据保留ACCEPTANCE/DEVLOG。
+- 验证工作目录 `.runtime/bl-2.28.0-workspace`。重现 Python 合约时将 `MEMOFLOW_BL_CONTRACT_WORKSPACE` 指向它，使用仓库 `.venv` 和 [开发与验证](DEVELOPMENT.md#开发与验证) 中的命令。已安装真实 2.28.0，回调与模型服务使用合成数据模拟，未向云端创建真实 Key、上传录音或调用模型。
+- 本版通过 Python 623 项、前端 82 项、Edge 5 项以及类型、构建、文档和 Skill 格式检查。11 份 UML 已按共享主题重绘。测试范围、命令和发行包摘要见[发行验收](ACCEPTANCE.md#2026-12-28-v018-发行验收)。
+- 两包位于 `dist/release-v0.1.8/`，版本均为 0.1.8。双语 README 分别引用各自的填写、预览、交接和回听示意图。发布说明见 [中文](../release/NOTES.md) 和 [English](../release/NOTES.en.md)。

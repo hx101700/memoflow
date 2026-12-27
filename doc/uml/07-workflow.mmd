@@ -5,7 +5,11 @@ participant M as MemoFlow本机工具
 participant B as 百炼CLI／云端ASR
 U->>C: 提供录音并请求转写
 opt 当前对话还有尚未交接的旧配置页
-    C->>M: cancel --session 旧页面编号，等待原serve退出
+    C->>M: 在原工作目录执行cancel --session 旧页面编号
+    break 未找到记录或无法确认已结束
+        M-->>C: 核对工作目录、会话和原进程（图03）
+    end
+    C->>M: 取得结果后等待原serve退出
     M-->>C: 旧编辑已结束
 end
 C->>M: 检查更新、准备环境并启动配置页（图09）<br/>开页前已要求回听时，serve带--review
@@ -17,8 +21,8 @@ break 用户取消或编辑会话到期
     Note over C,M: Codex按session_id取消，或服务端到期处理
     M-->>U: 编辑已结束
 end
-U->>C: 发送含session_id的确认消息
-C->>M: confirm --session ID
+U->>C: 发送从本版预览复制的确认消息
+C->>M: confirm --code SESSION_ID.VALIDATION_ID
 alt 有效预览交接成功
     M-->>C: 已保存配置与回执，返回job_id
 else 无法交接
@@ -27,7 +31,17 @@ else 无法交接
         C-->>U: 提示完成或修正原页面
     end
 end
-C->>C: 按认证方式处理；首次缺少凭据时引导BL登录（图04）
+opt 账号模式，按需执行console-status后确认尚未配置
+    C->>M: login，等待原进程（图04）
+    M->>B: 发起官方登录
+    B->>U: 系统默认浏览器打开授权页
+    U->>B: 完成授权，无需另发聊天消息
+    B-->>M: 官方回调与凭据保存结果
+    M-->>C: 本机凭据状态或错误
+    break 登录失败或仍未就绪
+        C-->>U: 说明原因，保留已交接任务
+    end
+end
 C->>M: transcribe --job ID，等待同一进程
 M->>M: 一次执行占用，保存PREPARING<br/>媒体准备完成后保存RUNNING
 break 本机准备或执行记录保存失败
@@ -35,6 +49,7 @@ break 本机准备或执行记录保存失败
     C-->>U: 说明原因并保留任务
 end
 M->>B: 首次录音识别
+Note over M,B: 账号模式仅有国内北京控制台会话时<br/>BL在上传前自动创建并保存模型Key
 B-->>M: 识别结果或错误
 opt 首次账号模式明确HTTP401＋InvalidApiKey
     M->>M: 保存auth_recovery_error及RUNNING
@@ -44,8 +59,10 @@ opt 首次账号模式明确HTTP401＋InvalidApiKey
     M->>B: 正常权限检查后，清除本工作目录模型Key并登录
     B->>U: 系统默认浏览器打开官方授权
     U->>B: 完成授权
-    B-->>M: 登录结果及本地模型凭据状态
-    break 恢复失败、取消或模型凭据仍缺失
+    B-->>M: 登录结果
+    M->>B: 登录成功后固定北京地址并查询本地状态
+    B-->>M: 模型Key和控制台会话状态
+    break 恢复失败、取消或账号模式仍未就绪
         M-->>C: STOPPED；保留首次及恢复错误
     end
     M->>M: 复核原文件，或复用已准备的mono副本

@@ -36,19 +36,20 @@ from .rules import (
 SESSION_LIFETIME_SECONDS = 2 * 60 * 60
 
 
-def output_directory(runtime: Runtime, value: object, field: str, approved: Path | None = None) -> Path:
+def output_directory(runtime: Runtime, value: object, field: str, approved: Path | None = None, *,
+                     picker_start: bool = False) -> Path:
     """解析并校验本次会话的保存目录。"""
     try:
         if value == "default":
             base = runtime.output_root
             if base.resolve() != base:
                 raise ValidationError("默认保存目录不能重定向到其他目录。", field)
-            if base.exists() and not base.is_dir():
+            if not picker_start and base.exists() and not base.is_dir():
                 raise ValidationError("默认保存位置存在同名文件，请选择其他文件夹。", field)
         else:
             if approved is None or value != str(approved):
                 raise ValidationError("请点击“选择文件夹”设置保存位置。", field)
-            if approved.resolve() != approved or not approved.is_dir():
+            if approved.resolve() != approved or (not picker_start and not approved.is_dir()):
                 raise ValidationError("所选文件夹已不存在，请重新选择。", field)
             base = approved
         runtime.check_output_path(base)
@@ -258,7 +259,7 @@ class Session:
             self._expire_if_due()
             preview = None
             if self.draft and self._terminal is None:
-                preview = {"validation_id": self.draft["id"], "summary": self.draft["summary"],
+                preview = {"validation_id": self.draft["id"], "summary": deepcopy(self.draft["summary"]),
                            **self._restored_form()}
             return {"session_id": self.session_id, "phase": self._phase, "expires_at": self.expires_at,
                     "skill_version": self.skill_version, "initial_review_enabled": self.initial_review_enabled,
@@ -273,7 +274,7 @@ class Session:
                                "context_chars": MAX_CONTEXT_CHARS, "speaker_min": MIN_SPEAKERS,
                                "speaker_max": MAX_SPEAKERS},
                     "audio": deepcopy(self.selected_audio), "audio_error": deepcopy(self.audio_error),
-                    "preview": deepcopy(preview), "terminal": deepcopy(self._terminal)}
+                    "preview": preview, "terminal": deepcopy(self._terminal)}
 
     def receive_hotwords(self, name: str, source: BinaryIO | BufferedIOBase, size: int) -> dict[str, object]:
         """在内存中接收Excel并返回可编辑的原始词条。"""
@@ -359,7 +360,10 @@ class Session:
             warnings = [*audio["warnings"], *(hotwords["warnings"] if hotwords else [])]
 
             json_base = output_directory(self.runtime, payload.get("json_directory"), "json_directory", self.output_directories.get("json"))
-            document_base = output_directory(self.runtime, payload.get("document_directory"), "document_directory", self.output_directories.get("document"))
+            document_base = output_directory(
+                self.runtime, payload.get("document_directory"), "document_directory",
+                self.output_directories.get("document"), picker_start=review_enabled,
+            )
             config: TranscriptionSettings = {
                 "model": MODEL, "region": "cn-beijing",
                 "auth_mode": mode, "audio": audio, "diarization_enabled": cast(bool, diarization),
@@ -387,12 +391,16 @@ class Session:
                 "audio": {"audio_id": form["audio_id"], "name": audio["name"], "path": audio["path"],
                           "size_bytes": audio["fingerprint"]["size_bytes"]}}
 
+    def _require_preview(self, validation_id: object) -> None:
+        """确保操作针对用户正在查看的这一版设置。"""
+        if not self.draft or validation_id != self.draft["id"]:
+            raise ValidationError("转写设置已变更，请重新检查并预览。", "confirmation")
+
     def preview_ready(self, validation_id: object) -> dict[str, bool]:
         """登记页面已展示的当前预览，允许Codex随后确认交接。"""
         with self._state_lock:
             self._require_open()
-            if not self.draft or validation_id != self.draft["id"]:
-                raise ValidationError("转写设置已变更，请重新检查并预览。", "confirmation")
+            self._require_preview(validation_id)
             self._phase = "preview"
             return {"ok": True}
 
@@ -400,22 +408,24 @@ class Session:
         """退出当前预览并恢复表单，使旧预览立即失去交接资格。"""
         with self._state_lock:
             self._require_open()
-            if not self.draft or validation_id != self.draft["id"]:
-                raise ValidationError("转写设置已变更，请重新检查并预览。", "confirmation")
+            self._require_preview(validation_id)
             restored = self._restored_form()
             self._phase = "editing"
             self.draft = None
             return {"ok": True, **restored}
 
-    def confirm(self) -> ConfirmationReceipt:
+    def confirm(self, validation_id: object) -> ConfirmationReceipt:
         """将已展示的预览交接为一个不可变转写任务，并持久保存交接回执。"""
         with self._state_lock:
             if self.receipt:
+                if validation_id != self.receipt["validation_id"]:
+                    raise ValidationError("转写设置已变更，请重新检查并预览。", "confirmation")
                 return deepcopy(self.receipt)
             self._require_open()
             self._require_import_complete()
             if self._phase != "preview" or not self.draft:
                 raise ValidationError("请先在网页完成填写并进入预览页，再回到 Codex 确认。", "confirmation")
+            self._require_preview(validation_id)
             # 确认复用预览快照；执行前再比较完整摘要。
             audio = self.draft["config"]["audio"]
             try:
@@ -441,6 +451,7 @@ class Session:
                 raise ValidationError(exc.template, "form", **exc.params) from exc
             receipt: ConfirmationReceipt = {
                 "ok": True, "session_id": self.session_id, "job_id": job_id,
+                "validation_id": self.draft["id"], "review_enabled": config["review_enabled"],
                 "config_path": str(directory / "config.json"),
                 "auth_mode": config["auth_mode"], "json_directory": config["json_directory"],
                 "document_directory": config["document_directory"], "execution_started": False,

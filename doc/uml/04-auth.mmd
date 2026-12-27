@@ -62,27 +62,44 @@ alt 使用指定API Key
         F-->>K: 运行时Key
         K-->>T: PreparedCommand(argv, env)
         T->>K: run_recognition(runtime, command, private_values)
-        K->>B: Popen(argv, env含DASHSCOPE_API_KEY)
+        K->>B: Popen(argv, env含DASHSCOPE_API_KEY)<br/>--base-url显式指定北京地址
         Note over T,B: 指定Key模式不进入自动账号恢复；失效时按回执停止
     end
 else 使用控制台配置
-    Note over C,P: 执行前状态不明时按需console-status；已知配置可直接复用
+    opt 执行前账号状态不明
+        C->>P: console-status
+        P->>K: console_status(runtime)
+        K->>B: bl auth status
+        B-->>K: 当前工作目录的本机凭据状态
+        P-->>C: 已就绪、未配置或查询失败
+    end
     opt 尚未执行转写，首次配置或主动重新登录
         C->>P: 首次调用即申请正常桌面权限<br/>Codex支持时使用require_escalated<br/>Skill/scripts/asr.py --workspace 用户目录 login
-        P->>K: login_console(runtime)
+        P->>K: login_console(runtime)<br/>仅主动修复失效 Key 时用 login --reset-model-key
         K->>K: environment.check_login_execution_context()<br/>受限令牌在启动BL前返回错误
-        K->>B: 官方BL 2.14.0：bl auth login --console --output text
+        K->>F: 检查原配置可读，损坏时保留并停止
+        opt 用户要求修复已停止任务的失效 Key
+            K->>B: config set 清空本工作目录的账号模型 Key
+            Note over P,B: 只修复凭据，不重启历史任务
+        end
+        K-->>C: stderr提示WAITING_FOR_LOGIN
+        K->>B: BL 2.28.0 执行auth login --console<br/>--console-site domestic --output text
         B->>B: 建立授权回调，先注册完成事件及原生计时器
         B->>A: 官方openInBrowser()打开完整URL<br/>Windows使用cmd引用与windowsVerbatimArguments
         U->>A: 完成登录授权
-        Note over C,B: login持续等待BL回调，Codex可交还用户操作<br/>用户回复“已完成”后读取原会话结果<br/>继续同一已授权任务，不再次询问上传确认<br/>BL结果判断凭据是否保存；超时或失败时停止
+        Note over C,B: Codex等待原login进程处理回调，用户无需回复“已完成”<br/>登录成功且账号就绪后继续同一已授权任务<br/>失败、超时或仍未就绪时停止
         alt 收到有效回调并保存凭据
             A-->>B: 原BL授权会话的回调
             B->>F: 保存工作目录/.asr-transcription/.state/bailian凭据
             B-->>K: 登录进程退出0
+            K->>F: ensure_console_endpoint()核对base_url
+            opt 北京地址尚未固定
+                K->>B: bl config set更新default Profile
+                B->>F: 固定https://dashscope.aliyuncs.com
+            end
             K->>B: console_status()调用bl auth status
-            B-->>K: 本地模型Key与控制台凭据状态
-            K-->>P: configured、console_configured
+            B-->>K: 模型Key配置状态、控制台站点和地域
+            K-->>P: configured、console_configured、verified_online=false
             P-->>C: 登录及本地状态回执
         else 原生登录超时或失败
             B-->>K: 非零退出；stderr提供文本错误
@@ -94,14 +111,16 @@ else 使用控制台配置
             end
         end
     end
-    opt 已取得成功交接的任务且模型凭据已配置
+    opt 已成功交接任务且账号模式就绪
         C->>P: 正常桌面权限执行transcribe --job ID
         P->>T: transcribe(runtime, job_id)
         T->>K: prepare_command()构造工作目录的隔离环境
         K-->>T: PreparedCommand(argv, env)
+        T->>K: ensure_console_endpoint()核对账号地址<br/>旧配置按需固定北京，详见图05
         T->>K: 首次run_recognition()，phase=run_bl
         K->>B: Popen(argv, BAILIAN_CONFIG_DIR=WORKSPACE/.asr-transcription/.state/bailian)
-        B->>F: 使用当前工作目录的BL模型凭据
+        B->>F: 读取default Profile的北京地址和凭据
+        Note over K,F: 账号模式省略--base-url<br/>仅有国内北京控制台会话时，BL在上传前创建并保存模型Key
         opt 首次识别明确HTTP401＋InvalidApiKey
             B-->>K: 官方错误字段
             K-->>T: BailianFailure
@@ -110,11 +129,12 @@ else 使用控制台配置
                 T-->>P: STOPPED＋record_error；未改凭据、未再次识别
                 P-->>C: 停止回执（图08）
             end
-            T->>K: phase=restore_console_auth<br/>login_console(reset_model_key=True, progress_stream=sys.stderr)
-            K->>K: check_login_execution_context()，然后runtime.prepare()
+            T->>K: phase=restore_console_auth<br/>login_console(mode="resume")
+            K->>K: check_login_execution_context()核对桌面权限
             break 权限或环境检查失败
                 K-->>T: 原transcribe保存STOPPED与恢复错误（图05）
             end
+            K->>F: 检查原配置可读，损坏时保留并停止
             K->>B: config set --config default --key api_key --value= --output json
             B->>F: 仅清除本工作目录default.api_key
             break 清除失败
@@ -129,8 +149,15 @@ else 使用控制台配置
             break 登录取消、失败或超时
                 K-->>T: 原transcribe保存STOPPED与恢复错误；不再次识别
             end
+            K->>F: ensure_console_endpoint()核对base_url
+            opt 北京地址尚未固定
+                K->>B: bl config set固定default Profile的北京地址
+            end
+            break 地址设置失败
+                K-->>T: 原transcribe保存STOPPED与恢复错误
+            end
             K->>B: console_status()调用bl auth status
-            B-->>K: 本地模型凭据状态
+            B-->>K: 本地模型Key与控制台会话状态
             K-->>T: configured、console_configured
             break configured不为true或状态查询失败
                 T->>F: 保存STOPPED，保留首次及恢复错误
@@ -140,13 +167,13 @@ else 使用控制台配置
                 T->>F: 保存STOPPED，保留首次及输入错误
             end
             T->>K: phase=retry_bl；原command再次run_recognition()，仅一次
-            K->>B: 使用恢复后的BL配置与原音频、结果路径
+            K->>B: 使用恢复后的BL配置与原音频、结果路径<br/>缺少模型Key时仍由BL创建并保存
             Note over T,F: 返回图05解析结果或停止；第二次失败不再恢复<br/>同job与原transcribe进程，无新confirm或transcribe命令<br/>auth_recovery_error长期保留，error记录最终停止原因
         end
     end
 end
 Note over K,A: 官方BL负责系统浏览器、授权会话、回调及凭据保存<br/>Python等待原BL进程并读取最终本地状态
 Note over U,C: 授权只使用系统默认浏览器<br/>Codex不另开授权页<br/>也不通过computer-use检查页面
-Note over C,B: configured表示模型Key存在；console_configured表示控制台凭据存在<br/>均为本地凭据状态，不等同在线调用已验证
-Note over B,F: ASR使用模型API Key；控制台令牌与模型Key分别使用<br/>实际请求由BL及云端判断鉴权结果<br/>指定Key失效时由用户在网页更新.env
+Note over C,B: 账号模式configured为true表示已保存模型Key或国内北京控制台会话<br/>console_configured仅表示存在控制台会话，verified_online=false
+Note over B,F: ASR使用模型API Key，在线鉴权结果以实际请求为准<br/>指定Key失效时由用户在网页更新.env
 Note over C,F: 前端：App.vue、useTranscription.ts、components/KeyDisplay.vue<br/>Python：application/session.py、transcription.py；utils/auth.py、bailian.py、environment.py<br/>官方BL：commands/auth/login-console.ts与commands/shared/local-server.ts

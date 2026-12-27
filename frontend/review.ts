@@ -39,3 +39,28 @@ export function createReviewApi(fetchRequest: typeof fetch, language: () => Lang
 export function sentenceModified(sentence: ReviewSentence): boolean {
   return sentence.text !== sentence.original_text || sentence.speaker_id !== sentence.original_speaker_id;
 }
+
+// 按时间建立独立索引，定位最早开始且尚未结束的句子；空档取下一句，末尾保留最后一句。
+export function createSentenceLocator(sentences: readonly Pick<ReviewSentence, "index" | "begin_ms" | "end_ms">[]) {
+  const rows = sentences.map(({ index, begin_ms, end_ms }) => ({ index, begin_ms, latestEnd: end_ms }))
+    .sort((a, b) => a.begin_ms - b.begin_ms);
+  // 多轨重叠时结束时间未必递增，改存截至每行的最晚结束时间。
+  for (let i = 1; i < rows.length; i++) rows[i].latestEnd = Math.max(rows[i - 1].latestEnd, rows[i].latestEnd);
+
+  // 在递增的起始时间或最晚结束时间中二分查找首个符合条件的句子。
+  function first(matches: (row: typeof rows[number]) => boolean) {
+    let low = 0, high = rows.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (matches(rows[mid])) high = mid;
+      else low = mid + 1;
+    }
+    return rows[low];
+  }
+
+  return (milliseconds: number): number | null => {
+    const active = first(row => row.latestEnd > milliseconds);
+    if (active && active.begin_ms <= milliseconds) return active.index;
+    return (first(row => row.begin_ms >= milliseconds) ?? rows.at(-1))?.index ?? null;
+  };
+}

@@ -53,6 +53,15 @@ class JobListingTests(RuntimeTestCase):
         self.assertEqual(list_jobs(self.runtime, "不存在的录音"), {"jobs": [], "issues": []})
         self.assertEqual([job["job_id"] for job in list_jobs(self.runtime)["jobs"]], ["c" * 32, "b" * 32, "a" * 32])
 
+    def test_full_id_looks_up_only_the_requested_job(self):
+        """验证按完整编号直达时，其他任务的配置与状态均无需读取。"""
+        self.make_job("a" * 32, "录音一.wav", "2026-12-25")
+        other = self.make_job("b" * 32, "录音二.wav", "2026-12-26")
+        (other / "config.json").unlink()
+        result = list_jobs(self.runtime, "A" * 32)
+        self.assertEqual([job["audio_name"] for job in result["jobs"]], ["录音一.wav"])
+        self.assertEqual(result["issues"], [])
+
     def test_invalid_confirmation_reports_issue_beside_valid_jobs(self):
         """摘要不符或未发布完成的配置分别报告实际问题，其余有效任务仍返回。"""
         self.make_job("a" * 32, "可用录音.wav", "2026-11-24T08:00:00+00:00")

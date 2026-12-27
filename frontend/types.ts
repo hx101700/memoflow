@@ -10,7 +10,7 @@ export interface Limits {
   hotwords_count: number; context_chars: number; speaker_min: number; speaker_max: number;
 }
 export interface Receipt {
-  session_id: string; job_id: string; config_path: string; json_directory: string; document_directory: string;
+  session_id: string; validation_id: string; review_enabled: boolean; job_id: string; config_path: string; json_directory: string; document_directory: string;
   auth_mode: "console" | "api_key"; execution_started: false;
 }
 export interface SessionDescription {
@@ -86,8 +86,8 @@ export interface ReviewSpeaker { id: number; name: string }
 export interface ReviewAudio { available: boolean; name: string; kind: "original" | "mono" | "preview" | null; error: LocalizedText | null }
 export interface ReviewDelivery {
   status: "COMPLETE" | "PARTIAL" | "FAILED";
-  files: Record<string, { status: "READY" | "FAILED"; path?: string; message?: string }>;
-  message: string;
+  files: Record<string, { status: "READY"; path: string } | { status: "FAILED"; message: LocalizedText }>;
+  message: string | LocalizedText;
 }
 export interface ReviewDocument {
   job_id: string; skill_version: string | null; model: string; source_name: string; revision: number;

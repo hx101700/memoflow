@@ -32,6 +32,7 @@ else 用户明确要原始稿或未校对版本
                 D->>J: prepare_documents(runtime, config)
                 J->>E: check_output_path(documents目录)
                 J->>F: 创建或复用固定documents目录
+                Note over D,F: 导出前只回收该目录中已退出进程的文档暂存
                 loop 三格式各执行一次
                     D->>W: publish_document(writer, transcript, final_path,<br/>model=config.model，其他标签来自确认配置)
                     W->>F: 三种writer按传入model保留原模型标签<br/>写partial文件，完成后替换同名成品<br/>Excel和Word回读；Markdown编码写入
@@ -57,7 +58,7 @@ else 用户查看本地任务状态
     T->>J: read_execution()
     alt execution尚未建立
         T->>J: read_config()核对确认配置
-        T-->>C: 配置有效则返回CONFIGURED；否则返回CLI失败说明
+        T-->>C: 配置有效时返回CONFIGURED、auth_mode与review_enabled<br/>否则返回CLI失败说明
     else execution存在但记录不可读
         T-->>C: OUTCOME_UNKNOWN / unknown
     else 执行记录可读

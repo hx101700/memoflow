@@ -4,9 +4,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NotRequired, TextIO, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from .. import BAILIAN_VERSION
 from ..models import ErrorReport, JobConfig
@@ -49,9 +50,9 @@ def installed_bl_version(runtime: Runtime) -> str | None:
     return version
 
 
-def _node_command(runtime: Runtime, arguments: list[str]) -> list[str]:
+def _node_command(runtime: Runtime, arguments: list[str], *, entry: Path | None = None) -> list[str]:
     """组合私有Node、官方BL入口与固定输出选项。"""
-    return [str(runtime.node_entry), str(runtime.bl_entry), *arguments, "--quiet"]
+    return [str(runtime.node_entry), str(entry or runtime.bl_entry), *arguments, "--quiet"]
 
 
 def bl_command(runtime: Runtime, arguments: list[str]) -> list[str]:
@@ -67,11 +68,11 @@ def check_recognition_command(runtime: Runtime, arguments: list[str]) -> None:
     check_command_length(_node_command(runtime, arguments))
 
 
-def verify_bl_installation(runtime: Runtime) -> None:
-    """实际启动BL入口，确认运行版本符合当前要求。"""
+def verify_bl_installation(runtime: Runtime, *, version: str = BAILIAN_VERSION, entry: Path | None = None) -> None:
+    """启动已安装或暂存的BL入口，确认运行版本与预期一致。"""
     # 包信息可能先于依赖写入；真正启动入口才能发现中断安装留下的缺依赖。
-    result = run_process(runtime, _node_command(runtime, ["--version"]), isolated_config=True)
-    if result.returncode or result.stdout.strip() != f"bl {BAILIAN_VERSION}":
+    result = run_process(runtime, _node_command(runtime, ["--version"], entry=entry), isolated_config=True)
+    if result.returncode or result.stdout.strip() != f"bl {version}":
         raise SetupError("BL入口无法按锁定版本启动，安装可能不完整；未自动重装。")
 
 
@@ -79,9 +80,12 @@ def recognition_arguments(config: JobConfig, audio_path: Path, json_path: Path) 
     """将已确认的转写选项映射为 BL 命令参数。"""
     arguments = [
         "speech", "recognize", "--config", "default", "--model", config["model"], "--url", str(audio_path),
-        "--base-url", BEIJING_BASE_URL, "--out", str(json_path),
+        "--out", str(json_path),
         "--timeout", str(WAIT_SECONDS), "--poll-interval", "5", "--output", "json",
     ]
+    # 账号模式从工作区 Profile 取北京地址。显式覆盖地址会使 BL 跳过首次建 Key。
+    if config["auth_mode"] == "api_key":
+        arguments.extend(["--base-url", BEIJING_BASE_URL])
     if config["diarization_enabled"]:
         arguments.append("--diarization")
     options = config["recognition_options"]
@@ -135,15 +139,20 @@ def check_command_length(argv: list[str]) -> None:
         )
 
 
-def redact_message(value: str, private_values: list[str]) -> str:
-    """隐藏私有参数、URL和常见凭据，再限制可展示错误的长度。"""
+def _redact(value: str, private_values: list[str]) -> str:
+    """屏蔽私有参数、URL 和凭据，保留协议字段的原始空白。"""
     for private in sorted(set(private_values), key=len, reverse=True):
         if private:
             value = value.replace(private, "[已隐藏]")
     value = re.sub(r"(?:https?|oss)://[^\s\"<>]+", "[URL已隐藏]", value)
     value = re.sub(r"\b(?:sk-[A-Za-z0-9._-]+|LTAI[A-Za-z0-9]+)\b", "[凭据已隐藏]", value)
     value = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [已隐藏]", value)
-    return " ".join(value.split())[:800]
+    return value
+
+
+def redact_message(value: str, private_values: list[str]) -> str:
+    """将脱敏后的错误说明压缩为单行，限制显示长度。"""
+    return " ".join(_redact(value, private_values).split())[:800]
 
 
 def explain_cli_error(returncode: int, stderr: str, private_values: list[str]) -> ErrorReport:
@@ -174,10 +183,13 @@ def explain_cli_error(returncode: int, stderr: str, private_values: list[str]) -
         source = api.get("source_url", catalog["api_source"])
     elif api_code:
         explanation += " 当前官方字典未收录此API错误码，不能据此推断具体原因。"
+    # 只保留精确命中的公开错误码。私有文本可能与 InvalidApiKey 等协议标识重合。
+    if api_code and not api:
+        api_code = _redact(api_code, private_values)[:800]
     message = error.get("message")
     return {
         "source": "cli", "cli_exit_code": returncode, "http_status": http_status,
-        "code": redact_message(api_code, private_values) if api_code else None,
+        "code": api_code or None,
         "request_id": redact_message(request_id, private_values) if request_id else None,
         "message": redact_message(message, private_values) if isinstance(message, str) else explanation,
         "explanation": explanation, "source_url": source,
@@ -220,9 +232,34 @@ def run_recognition(runtime: Runtime, command: PreparedCommand,
     _run_bl(runtime, command, private_values, timeout=PROCESS_SECONDS)
 
 
+def _read_console_profile(runtime: Runtime) -> dict[str, object] | None:
+    """在 BL 写入工作区默认配置前检查原文件，避免损坏的配置被当作空文件覆盖。"""
+    profile = runtime.path(".state/bailian/config.json")
+    try:
+        saved = json.loads(profile.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError
+        return saved
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        raise SetupError("百炼工作区配置损坏，已保留原文件。请检查 .state/bailian/config.json。") from exc
+
+
+def ensure_console_endpoint(runtime: Runtime) -> None:
+    """复用已固定的北京端点，旧配置或登录回调指定其他地址时由 BL 更新。"""
+    saved = _read_console_profile(runtime)
+    if saved is None or saved.get("base_url") == BEIJING_BASE_URL:
+        return
+    command = prepare_command(runtime, [
+        "config", "set", "--config", "default", "--key", "base_url",
+        "--value", BEIJING_BASE_URL, "--output", "json",
+    ], "console")
+    _run_bl(runtime, command, [], timeout=60)
+
+
 def console_status(runtime: Runtime) -> dict[str, str | bool]:
     """查询并解释BL本地模型与控制台凭据状态。"""
-    runtime.prepare()
     command = prepare_command(runtime, ["auth", "status", "--config", "default", "--output", "json"], "console")
     output = _run_bl(runtime, command, [], timeout=60, capture_stdout=True)
     try:
@@ -231,34 +268,38 @@ def console_status(runtime: Runtime) -> dict[str, str | bool]:
             raise ValueError("invalid status")
     except ValueError as exc:
         raise SetupError("BL未返回可解析的本地登录状态。") from exc
-    # authenticated也可能只代表控制台token/AK，转写必须存在模型API Key。
-    configured = isinstance(status.get("api_key"), dict)
-    console_configured = isinstance(status.get("console"), dict)
-    if configured:
+    # BL 可在首次识别时凭北京控制台会话创建 Key。仅有 OpenAPI 凭据不走本流程。
+    has_key = isinstance(status.get("api_key"), dict)
+    console = status.get("console")
+    beijing_session = (isinstance(console, dict) and console.get("site") == "domestic"
+                       and console.get("region") == "cn-beijing")
+    if has_key:
         message = "已配置当前工作区的模型凭据。"
-    elif console_configured:
-        message = "控制台凭据已保存，但未配置模型 API Key，暂时无法执行转写。请检查官方授权结果。"
+    elif beijing_session:
+        message = "已登录百炼控制台，首次转写时由百炼 CLI 创建并保存模型 API Key。"
+    elif isinstance(console, dict):
+        message = "当前控制台会话未配置为北京地域，请重新登录中国站。"
     else:
-        message = "当前工作区尚无模型凭据，请先运行login完成百炼控制台登录。"
-    return {"mode": "console", "configured": configured, "console_configured": console_configured,
+        message = "请先登录百炼控制台。"
+    return {"mode": "console", "configured": has_key or beijing_session, "console_configured": isinstance(console, dict),
             "verified_online": False, "message": message}
 
 
-def login_console(runtime: Runtime, *, reset_model_key: bool = False,
-                  progress_stream: TextIO | None = None) -> dict[str, str | bool]:
-    """按需清除失效模型Key，发起官方登录并确认模型凭据已保存。"""
+def login_console(runtime: Runtime, *, mode: Literal["login", "reset", "resume"] = "login") -> dict[str, str | bool]:
+    """按需清除失效模型 Key，发起官方登录并确认北京转写配置。"""
     check_login_execution_context()
-    runtime.prepare()
-    if reset_model_key:
+    _read_console_profile(runtime)
+    if mode in ("reset", "resume"):
         reset = prepare_command(runtime, ["config", "set", "--config", "default", "--key", "api_key",
                                           "--value=", "--output", "json"], "console")
         _run_bl(runtime, reset, [], timeout=60)
     command = prepare_command(runtime, ["auth", "login", "--console", "--console-site", "domestic",
                                         "--config", "default", "--output", "text"], "console")
     message = ("账号模式的模型凭据被百炼拒绝，请在系统默认浏览器完成授权；授权成功后将自动继续本次转写一次。"
-               if reset_model_key else "请在系统默认浏览器完成百炼授权，完成后回到Codex发送“已完成”。")
+               if mode == "resume" else "请在系统默认浏览器完成百炼授权，授权后将自动检查登录结果。")
     print(json.dumps({"status": "WAITING_FOR_LOGIN", "message": message}, ensure_ascii=True),
-          file=progress_stream, flush=True)
+          file=sys.stderr, flush=True)
     _run_bl(runtime, command, [], timeout=None)
-    # 登录成功可能只保存控制台会话；本地状态确认转写所需的模型API Key是否存在。
+    # 登录回调可以更新 base_url，完成授权后再固定工作区端点。
+    ensure_console_endpoint(runtime)
     return console_status(runtime)

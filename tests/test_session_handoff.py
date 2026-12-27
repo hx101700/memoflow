@@ -37,15 +37,15 @@ class SessionHandoffTests(WebFixture):
     def test_only_acknowledged_preview_can_create_a_job(self):
         """验证填写和未展示的预览都不能被接管，也不产生任务编号。"""
         with self.assertRaisesRegex(ValidationError, "进入预览页"):
-            self.session.confirm()
+            self.session.confirm("before-preview")
         preview = self.session.validate(self.form)
         self.assertNotIn("job_id", preview)
         self.assertNotIn("job_id", self.session.draft["config"])
         with self.assertRaisesRegex(ValidationError, "进入预览页"):
-            self.session.confirm()
+            self.session.confirm(preview["validation_id"])
         self.assertFalse(self.runtime.path(".state/jobs").exists())
         self.session.preview_ready(preview["validation_id"])
-        receipt = self.session.confirm()
+        receipt = self.session.confirm(preview["validation_id"])
         self.assertEqual(receipt["session_id"], self.session.session_id)
         self.assertEqual(read_receipt(self.runtime, self.session.session_id), receipt)
         self.assertEqual(self.session.description()["phase"], "handed_off")
@@ -63,7 +63,7 @@ class SessionHandoffTests(WebFixture):
                 patch("asr_runtime.utils.auth.read_api_key", side_effect=AssertionError("交接不读取Key")), \
                 patch("asr_runtime.utils.bailian.subprocess.Popen", side_effect=AssertionError("交接不启动BL")):
             with self.assertRaises(ValidationError) as caught:
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
             self.assertEqual(caught.exception.field, "form")
             self.assertIn("32767", caught.exception.message["zh"])
             self.assertIn("exceeding the Windows limit", caught.exception.message["en"])
@@ -75,8 +75,8 @@ class SessionHandoffTests(WebFixture):
             self.assertFalse(self.runtime.path(".state/jobs").exists())
             self.session.edit(preview["validation_id"])
             self.form["hotword_rows"] = self.form["hotword_rows"][:1]
-            self.show_preview()
-            receipt = self.session.confirm()
+            preview = self.show_preview()
+            receipt = self.session.confirm(preview["validation_id"])
         self.assertEqual(receipt["session_id"], self.session.session_id)
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
         self.assertFalse(self.runtime.path(f'.state/jobs/{receipt["job_id"]}/execution').exists())
@@ -91,7 +91,7 @@ class SessionHandoffTests(WebFixture):
                 preview = session.validate(form)
                 session.preview_ready(preview["validation_id"])
                 with patch("asr_runtime.application.session.check_recognition_command", wraps=check_recognition_command) as check:
-                    receipt = session.confirm()
+                    receipt = session.confirm(preview["validation_id"])
                 arguments = check.call_args.args[1]
                 directory = self.runtime.path(f'.state/jobs/{receipt["job_id"]}')
                 expected_source = directory / "execution/mono.flac" if diarization else self.audio
@@ -114,10 +114,10 @@ class SessionHandoffTests(WebFixture):
             with self.assertRaises(ValidationError):
                 self.session.preview_ready(preview["validation_id"])
             with self.assertRaises(ValidationError):
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
             self.form["context"] = text
-        self.show_preview()
-        receipt = self.session.confirm()
+        preview = self.show_preview()
+        receipt = self.session.confirm(preview["validation_id"])
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertEqual(config["enhancement"]["context"], "第二次修改")
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
@@ -132,13 +132,13 @@ class SessionHandoffTests(WebFixture):
         self.assertNotIn("synthetic-secret", json.dumps(description))
         description["preview"]["configuration"]["hotword_rows"][0]["text"] = "outside change"
         self.form["hotword_rows"][0]["text"] = "later local edit"
-        receipt = self.session.confirm()
+        receipt = self.session.confirm(preview["validation_id"])
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertEqual(config["enhancement"]["hotwords"]["vocabulary"], {"Kubernetes": 4})
 
     def test_preview_rejects_mutation_until_returned_to_edit(self):
         """验证预览期间只接受返回修改，不能悄悄替换已展示内容。"""
-        self.show_preview()
+        preview = self.show_preview()
         actions = (lambda: self.session.validate(self.form),
                    lambda: self.session.save_api_key("synthetic-key"),
                    lambda: self.session.select_audio("preview-audio"),
@@ -157,7 +157,7 @@ class SessionHandoffTests(WebFixture):
             """与编辑请求同步发起交接并报告是否成功。"""
             barrier.wait(timeout=5)
             try:
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
                 return True
             except ValidationError:
                 return False
@@ -181,7 +181,7 @@ class SessionHandoffTests(WebFixture):
         deadline = self.session.deadline
         self.session.save_api_key("synthetic-saved-key")
         self.now += SESSION_LIFETIME_SECONDS - 1
-        self.show_preview()
+        preview = self.show_preview()
         self.assertEqual(self.session.deadline, deadline)
         self.assertEqual(self.session.remaining_seconds(), 1)
         self.assertIsNone(self.session.expire())
@@ -190,7 +190,7 @@ class SessionHandoffTests(WebFixture):
         self.assertEqual(result, {"state": "expired", "receipt": None})
         self.assertTrue(self.session.terminal_event.is_set())
         with self.assertRaisesRegex(ValidationError, "失效"):
-            self.session.confirm()
+            self.session.confirm(preview["validation_id"])
         self.session.cleanup()
         finish_session(self.runtime, self.session.session_id)
         self.assertTrue(self.audio.is_file())
@@ -200,7 +200,7 @@ class SessionHandoffTests(WebFixture):
 
     def test_confirm_checks_deadline_even_when_timer_has_not_run(self):
         """验证截止时间之后的确认由状态锁直接拒绝，不依赖计时器先执行。"""
-        self.show_preview()
+        preview = self.show_preview()
         self.now = self.session.deadline
         barrier = threading.Barrier(2)
 
@@ -208,7 +208,7 @@ class SessionHandoffTests(WebFixture):
             """在截止点尝试确认并保存可观察的拒绝结果。"""
             barrier.wait(timeout=5)
             with self.assertRaisesRegex(ValidationError, "失效"):
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
 
         def expire():
             """在相同截止点触发计时器操作。"""
@@ -239,13 +239,13 @@ class SessionHandoffTests(WebFixture):
     def test_handoff_survives_deadline_and_service_cleanup(self):
         """验证交接后的任务不受网页到期或关闭影响，重复确认找回同一编号。"""
         preview = self.show_preview()
-        receipt = self.session.confirm()
+        receipt = self.session.confirm(preview["validation_id"])
         self.now += SESSION_LIFETIME_SECONDS * 2
         self.assertEqual(self.session.expire(), {"state": "handed_off", "receipt": receipt})
         self.assertEqual(self.session.cancel(), {"state": "handed_off", "receipt": receipt})
         self.session.cleanup()
         finish_session(self.runtime, self.session.session_id)
-        self.assertEqual(self.session.confirm(), receipt)
+        self.assertEqual(self.session.confirm(preview["validation_id"]), receipt)
         self.assertEqual(read_receipt(self.runtime, self.session.session_id), receipt)
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertTrue(Path(config["audio"]["path"]).exists())
@@ -254,7 +254,7 @@ class SessionHandoffTests(WebFixture):
 
     def test_cancel_creates_no_job_and_never_changes_completed_handoff(self):
         """验证取消结束编辑但不能撤回已交接任务。"""
-        self.show_preview()
+        preview = self.show_preview()
         self.assertEqual(self.session.cancel(), {"state": "cancelled", "receipt": None})
         self.assertTrue(self.session.terminal_event.is_set())
         self.session.cleanup()
@@ -262,20 +262,20 @@ class SessionHandoffTests(WebFixture):
         self.assertTrue(self.audio.is_file())
         self.assertFalse(self.runtime.path(".state/jobs").exists())
         with self.assertRaises(ValidationError):
-            self.session.confirm()
+            self.session.confirm(preview["validation_id"])
 
     def test_receipt_write_failure_creates_no_job_and_can_retry(self):
         """验证回执写入失败时没有任务，之后明确重试可完成一次交接。"""
-        self.show_preview()
+        preview = self.show_preview()
         with patch("asr_runtime.application.session.write_receipt", side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
         self.assertFalse(self.session.terminal_event.is_set())
         self.assertIsNone(read_receipt(self.runtime, self.session.session_id))
         self.assertFalse(self.runtime.path(".state/jobs").exists())
-        receipt = self.session.confirm()
+        receipt = self.session.confirm(preview["validation_id"])
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
-        self.assertEqual(self.session.confirm(), receipt)
+        self.assertEqual(self.session.confirm(preview["validation_id"]), receipt)
         self.assertEqual(read_receipt(self.runtime, self.session.session_id), receipt)
 
     def test_failed_config_publication_never_activates_candidate_receipt(self):
@@ -291,7 +291,7 @@ class SessionHandoffTests(WebFixture):
 
         with patch.object(Path, "replace", fail_config_publish):
             with self.assertRaises(OSError):
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
         self.assertIsNone(read_receipt(self.runtime, self.session.session_id))
         self.assertFalse(list(self.runtime.path(".state/jobs").iterdir()))
         self.assertFalse(self.session.terminal_event.is_set())
@@ -304,7 +304,7 @@ class SessionHandoffTests(WebFixture):
 
     def test_successful_publication_can_recover_receipt_before_http_returns(self):
         """验证配置文件成为可见提交点后，代码已可恢复同一交接回执。"""
-        self.show_preview()
+        preview = self.show_preview()
         recovered = []
 
         def observe_publication(runtime, config):
@@ -315,15 +315,15 @@ class SessionHandoffTests(WebFixture):
             return destination
 
         with patch("asr_runtime.application.session.publish_config", side_effect=observe_publication):
-            receipt = self.session.confirm()
+            receipt = self.session.confirm(preview["validation_id"])
         self.assertEqual(recovered, [receipt])
 
     def test_cleanup_after_receipt_failure_wakes_terminal_subscriber(self):
         """验证回执写盘失败后正常关闭唤醒事件读取者并保留用户原文件。"""
-        self.show_preview()
+        preview = self.show_preview()
         with patch("asr_runtime.application.session.write_receipt", side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):
-                self.session.confirm()
+                self.session.confirm(preview["validation_id"])
         self.session.cleanup()
         finish_session(self.runtime, self.session.session_id)
         self.assertTrue(self.session.terminal_event.is_set())

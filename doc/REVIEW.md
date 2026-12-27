@@ -1,6 +1,70 @@
 # 项目审查与修正结果
 
-审查基线：2026-11-29，21fd7ce已包含R01—R07/R10；本轮升级BL2.14.0、修正测试端口及中文CLI回执，并复核现行运行代码、Skill、说明与13份UML。R08接受现状、R09暂缓；12月1日用户授权合并master并准备v0.1.7发布，当前交付进度以[STATUS](STATUS.md)为准。历史验证保留在[ACCEPTANCE](ACCEPTANCE.md)，当前实现与决策如下。
+本次以本地 `dev` 的 BL 2.28.0 工作树为对象。R11–R25 的原始证据和处理结果见下表，运行条件及测量见[验证记录](ACCEPTANCE.md)。R01–R10 保留早期决定，R08 和 R09 延续原约定。
+
+## 2026-12-27 全项目审查
+
+采用一个转写 Skill。用户决定预览、上传和交付，模型识别意图、解析指代并安排工具。程序核对授权、处理文件和重复执行，百炼 CLI 负责云端工作。已确认的三项流程变化是复制码绑定预览、受管旧版 BL 分阶段切换，以及首次登录直接等待官方回调。
+
+### 优先处理的正确性问题
+
+| 编号 | 修复前的证据 | 当前处理 |
+| --- | --- | --- |
+| R11 | 预览 A 的消息能提交重新预览的 B | [确认入口](../skills/asr-transcription/scripts/asr_runtime/web.py)与 [Session](../skills/asr-transcription/scripts/asr_runtime/application/session.py) 同时核对会话和预览版本。响应丢失时同码取回同一回执。 |
+| R12 | 合法热词 `Key` 令错误码变成 `InvalidApi[已隐藏]`，恢复登录次数为 0 | [BL 适配](../skills/asr-transcription/scripts/asr_runtime/utils/bailian.py)按原文识别公开码，未知码继续脱敏。首尾空白不再变成有效码。 |
+| R13 | 完整的 2.14.0 安装在升级时也被当作残缺目录拒绝 | [环境准备](../skills/asr-transcription/scripts/asr_runtime/application/bootstrap.py)识别受管旧版，在同级临时目录安装并核验后再切换。Windows 目录占用见[待闭环事项](ISSUES.md)。 |
+| R14 | 更新入口的中文 JSON 在 CP936 管道中无法解析 | [更新命令](../skills/asr-transcription/scripts/update.py)与业务命令统一使用 ASCII 转义。首次更新摘要只在当次回执中提供。 |
+| R15 | 在错误工作目录取消时写入虚假的 `cancelled.json` | [取消](../skills/asr-transcription/scripts/asr_runtime/application/recovery.py)找不到连接及回执时返回 `not_found`，不会创建目录。 |
+| R16 | 进程已退出时，残留连接可重开却不能正常关闭 | [回听入口](../skills/asr-transcription/scripts/asr_runtime/review_web.py)共用探测及 PID 判断。存活或未知时保留原状态。 |
+
+### 用户体验与性能
+
+| 编号 | 修复前的证据 | 当前处理 |
+| --- | --- | --- |
+| R17 | 120 个任务开页读取 120 份配置及输出目录，按完整编号查询也遍历全部配置 | [本机回收](../skills/asr-transcription/scripts/asr_runtime/application/recovery.py)只扫描自有临时记录，外部原稿目录留到对应导出时处理。[完整编号查询](../skills/asr-transcription/scripts/asr_runtime/application/transcription.py)优先直达。 |
+| R18 | 2,000 行热词表每次输入触发整表遍历 | [热词表](../frontend/components/HotwordEditor.vue)分开监听行结构与单元格，保留原输入法和交互。首次加载和清除首个诊断仍有耗时。 |
+| R19 | 1,000 句稿件中同句的 5 次播放时钟更新生成 5,000 个行虚拟节点，改姓名也会遍历正文 | [阅读区](../frontend/ReviewApp.vue)复用列表渲染，[保存](../frontend/useReview.ts)只读取本批修改的句子。 |
+| R20 | 起点 0、9、2 秒的三段各一秒，1.5 秒误选第 2 段 | [按时间定位](../frontend/review.ts)选择第 3 段，重叠时保留显式点选。显示及保存仍使用原序号。 |
+| R21 | 未命名的原说话人清空输入后也递增版本 | [校对稿](../skills/asr-transcription/scripts/asr_runtime/application/review.py)保留默认空名，新增空名编号和真实改动正常保存。 |
+| R22 | 重开探测获取并丢弃数千句正文 | 原受保护接口只取 `job_id` 与 `closed`。 |
+| R23 | 回听优先时仍显示自动出稿位置，原目录移走后阻止预览 | [配置页](../frontend/App.vue)把该目录标为选择起点，预览与交接显示导出时选择。原稿直接交付仍检查保存位置。 |
+| R24 | Excel 被占用与格式错误显示相同通用提示 | [回听导出](../frontend/useReview.ts)按失败格式显示中英文原因，目录问题单独提示。 |
+| R25 | 返回修改的响应中断后，网页停留在失效预览 | [表单](../frontend/useTranscription.ts)在失败时核对一次会话，确认同一录音已恢复编辑且没有其他预览后复用本页输入。 |
+
+### Codex 的工具调用与产品决策
+
+[Skill](../skills/asr-transcription/SKILL.md) 保留触发场景、授权边界、命令和关键回执，按需加载安装和异常说明。开页回执说明录音是否带入及回听初值。首次登录只等一次官方回调。账号状态查询、登录及转写不再重复准备 npm 目录。已打开的回听页可以直接继续校对或导出。新一轮与原任务续办依靠上下文区分。
+
+**下一阶段建议，待讨论。** v0.1.8 收尾现行转写流程。v0.2.0 先尝试热词与上下文的学习。可在用户校对完毕后简短介绍整理选项，按需提取这份稿件中修改过的词，交给模型结合局部语境提出候选。请用户确定哪些术语可长期复用、哪些背景只适用于本次。下一次转写将选中的候选带入现有表格与上下文输入框，允许修改、删除和关闭，仍按本次预览确认后发送。暂不追加持久化字段、自动读取历史正文或调用浏览器操作。
+
+可讨论的工具整合包括将日检、必要的准备与开页收敛到一个本地入口。前提是更新在业务共享锁外完成，更新后加载新代码，且不改变调用方的目录与权限。当前继续使用独立命令。设计参考 [Skill 指南](https://learn.chatgpt.com/docs/build-skills) 与 [工具设计指南](https://developers.openai.com/plugins/plan/tools)。
+
+### ChatGPT 桌面端与原 Work 场景
+
+[OpenAI 2026-12-14 公告](https://learn.chatgpt.com/docs/whats-new/chat-and-work)说明，Chat 和 Work 的工具逐步合并到同一 ChatGPT 对话入口。Codex 仍有独立视图。适配时按工具在哪里运行判断，避免让用户寻找特定的 Work 标签。以下结论依据官方能力与源码，尚未在独立的 ChatGPT 对话中完成端到端验收。
+
+| 使用场景 | 当前判断 | 最先验证的动作 |
+| --- | --- | --- |
+| Windows 桌面端本地执行 | 优先试点。官方支持独立 Skill 和 Windows 原生 PowerShell。原有 Python、Node、网页、BL 与文档生成有复用基础。 | 在 ChatGPT 中显式选择 `asr-transcription`，验证能否在选定文件夹运行命令、跨回复保留服务并打开本机 URL。 |
+| 云端协调，允许使用已连接的本机 | 有条件试点。管理员策略、电脑在线状态和工具实际执行位置均有影响。云端和本机的回环地址各自独立。 | 把命令、网页、系统授权回调、文件窗口和草稿固定在同一台 Windows 电脑。跨设备回来时核对原任务，避免再次上传。 |
+| 仅云端执行，或只有文件附件 | 现有 ZIP 无法直接按 Windows 本机流程验收。上传附件本身不提供本机命令、私有运行时或桌面回调。 | 如果用户需求确实是手机或纯网页完成全程，再单独评估托管服务、文件授权、凭据隔离、删除策略和费用。 |
+
+官方依据见 [任务执行位置](https://learn.chatgpt.com/docs/get-started-with-chatgpt)、[云端协调与本机访问](https://learn.chatgpt.com/docs/enterprise/cloud-local-access)、[Windows 桌面端](https://learn.chatgpt.com/docs/app/windows) 和 [Skill 使用方式](https://learn.chatgpt.com/docs/build-skills)。独立 Skill 可在 ChatGPT 桌面端使用，插件可扩展分发范围。两者均不能单凭安装方式证明 MemoFlow 的本机回调可用。
+
+**建议只维护一份 Skill。** 先把“复制给 Codex”改成“复制确认消息”，让用户发回打开本次工单的原对话。启动时按有无本机命令和开链接能力选择方式。保留用户明确授权、北京地域、一次执行及指定 Key 的边界。试点需分别跑通首次安装、附件可读及不可读、确认后返回原进程、两种认证、回听重开与选目录导出。通过后再对外声明支持。当前表述和交互暂未变更。
+
+### 持续保留的约束
+
+保留确认前与执行时不同时间点的文件身份核对、登录回调前的损坏配置保护、登录后与旧工作目录在实际识别前的端点核对、选目录前后的草稿版本检查、执行占用和导出原稿时的结果摘要。它们分别覆盖用户修改输入、外部登录写入、另一页同时编辑、重复提交和错用来源。R08 统一环境准备与 R09 首次无页面接入策略仍按已确认决定处理。
+
+测试退役采用 Git 历史归档。已删除或合并 6 个重复用例，清理已下线接口、旧前端元素、`export_revision` 和失去意义的旧目录断言。当前仍能影响用户的旧任务、成品、凭据与缓存兼容继续测试。细则见 [测试保留与退役](DEVELOPMENT.md#测试保留与退役)。后续优先补齐旧确认消息重放、错误码与热词重合、跨版本换装及无效姓名变更的行为测试。
+
+## 2026-12-27 百炼 CLI 集成边界
+
+- 旧判断把只保存控制台会话的登录判作失败，旧命令行的显式北京地址又会阻止首次建 Key。两处必须一起修正。已用真实 BL 和隔离的模拟回调验证登录、首次建 Key 及后续复用。
+- 北京地址只在账号登录后和账号识别准备时按需固定。试作时曾在安装 BL 后写入地址，模拟发现写入失败后再次安装会跳过该步骤，且无关任务也会接触账号配置。最终移出安装流程。已有正确地址直接复用，损坏文件在端点迁移时保留。指定 Key 分支保持独立。
+- OAuth 增加了控制台及 OpenAPI 能力。当前只需模型调用，保留已有中国站登录。已有 Key 被拒后的处理仍限定为首次账号模式 HTTP 401 与 `InvalidApiKey` 同时成立。BL 的凭据兑换重试与识别提交分开。
+- 入口、应用用例、工具及 Vue 表单保持现有分层。新增一个端点处理函数，复用 BL 原生写入和现有任务状态。未引入通用重试、OAuth 代理、凭据缓存或额外付费诊断。逐版判断见 [兼容审查](BL_COMPATIBILITY.md)。
 
 ## 回听的业务定位
 
@@ -115,10 +179,10 @@ BL六版完整影响在[BL_COMPATIBILITY](BL_COMPATIBILITY.md)。没有新增生
 
 账号模式401经实际对照未发现BL2.14.0统一鉴权回归：有效Profile旧/新版及完整MemoFlow调用成功，无效测试Key即使本地显示已配置，真实请求仍401。结合用户已删除云端旧Key的事实，完善按auth_mode说明来源和原生BL修复流程；不把账号模式误写成用户必须选择指定API Key。旧机器本身未在当前工具可访问范围，未宣称已替其重新授权。详见本批ACCEPTANCE。
 
-## 当前新增例外：自动账号授权恢复
+## 2026-11-30 账号授权恢复
 
 用户随后明确要求恢复凭据成功后自动再次提交。现行实现是在原transcribe内捕获首次console/HTTP401/InvalidApiKey，保存auth_recovery_error成功后才清模型Key、官方登录、查询状态并续跑一次。其他错误、第二次失败或恢复失败均停止；外部重复transcribe仍只查询原执行占用，不启动历史任务。没有为未知错误猜测换源、换模型或增加通用重试层。
 
 复核重点：清Key前检查Windows权限；进度走stderr ASCII JSON，最终stdout保持单JSON；首次错误与最终error区分；后续进程未启动时不丢失首次已调用事实；等待授权后原录音复用_check_input核对，mono保持既有副本；配置和job_id保持。恢复完成后由原进程继续，Skill只等待和解释结果，不并行发清Key/login/transcribe命令。
 
-真实隔离测试已经完成401→官方浏览器授权→同进程自动续转→三格式COMPLETE，只有一个job；完整609项回归通过。此前不重传结论适用于当时版本，现在以本节与当前AGENTS为准。历史ACCEPTANCE/DEVLOG不改写。
+当时的 BL 2.14.0 隔离实测完成 401、官方浏览器授权、同进程续转及三格式交付，仅创建一个任务。该次 609 项回归及云端实测仅对应当时实现，BL 2.28.0 的验证范围单独记录。

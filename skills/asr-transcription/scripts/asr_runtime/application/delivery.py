@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .recovery import clean_document_temps
 from ..utils.documents import DocumentError, publish_document, write_docx, write_markdown, write_xlsx
 from ..utils.environment import Runtime, SetupError
 from ..utils.job_files import prepare_documents
@@ -16,6 +17,7 @@ def export_documents(runtime: Runtime, config: JobConfig, transcript: Transcript
     try:
         if review_directory is None:
             destination = prepare_documents(runtime, config)
+            clean_document_temps(destination)
         else:
             if review_directory.resolve() != review_directory or not review_directory.is_dir():
                 raise SetupError("所选校对稿目录不可用，请重新选择保存位置。")
@@ -54,7 +56,7 @@ def export_documents(runtime: Runtime, config: JobConfig, transcript: Transcript
             elif isinstance(exc, OSError):
                 message = "文件保存失败，请检查目录权限、磁盘空间及文件占用；未自动重试。"
             else:
-                message = f"导出程序发生异常，类型：{type(exc).__name__}；未自动重试，请联系开发者检查。"
+                message = "导出程序发生异常，请联系开发者检查。"
             report["files"][extension] = {"status": "FAILED", "message": message,
                                           "error_type": type(exc).__name__}
             if isinstance(exc, KeyboardInterrupt):

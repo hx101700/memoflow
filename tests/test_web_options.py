@@ -52,7 +52,7 @@ class OptionsFixture(RuntimeTestCase):
     def confirm(self, session, validation_id):
         """登记已呈现的预览，再由代码交接执行任务。"""
         session.preview_ready(validation_id)
-        return session.confirm()
+        return session.confirm(validation_id)
 
     def select(self, session, kind, destination):
         """模拟原生目录选择并返回登记结果。"""
@@ -87,6 +87,18 @@ class DirectoryOptionTests(OptionsFixture):
         self.assertFalse(receipt["execution_started"])
         self.assertEqual(list(self.selected.iterdir()), [])
         self.assertFalse(self.runtime.output_root.exists())
+
+    def test_moved_picker_start_does_not_block_review(self):
+        """验证回听导出在校对后选目录，原稿直出仍要求所选目录可用。"""
+        self.select(self.session, "document", self.selected)
+        self.selected.rmdir()
+        payload = {**self.payload, "document_directory": str(self.selected)}
+        with self.assertRaisesRegex(ValidationError, "不存在"):
+            self.session.validate(payload)
+        preview = self.session.validate({**payload, "review_enabled": True})
+        receipt = self.confirm(self.session, preview["validation_id"])
+        self.assertTrue(receipt["review_enabled"])
+        self.assertFalse(self.selected.exists())
 
     def test_unavailable_initial_location_falls_back_to_workspace(self):
         """验证起始位置被文件占用或已删除时仍可打开窗口改选目录。"""
@@ -333,7 +345,7 @@ class ProtectedOptionsEndpointTests(OptionsFixture):
         self.assertNotIn(secret.encode("utf-8"), body)
         preview = json.loads(body)
         self.request("POST", "/api/preview-ready", {"validation_id": preview["validation_id"]})
-        status, _, body = self.request("POST", "/api/confirm", {})
+        status, _, body = self.request("POST", "/api/confirm", {"validation_id": preview["validation_id"]})
         self.assertEqual(status, 200)
         self.assertNotIn(secret.encode("utf-8"), body)
         config = Path(json.loads(body)["config_path"]).read_text(encoding="utf-8")

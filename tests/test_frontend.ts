@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { useTranscription, type ViewEffects } from "../frontend/useTranscription";
 import { useReview } from "../frontend/useReview";
-import { ReviewRequestError, sentenceModified, createReviewApi } from "../frontend/review";
+import { ReviewRequestError, sentenceModified, createReviewApi, createSentenceLocator } from "../frontend/review";
 import type { ReviewApi, ReviewDelivery, ReviewDocument, ReviewEndpoints } from "../frontend/types";
 import { createApi, UiError } from "../frontend/api";
 import { availability, configuration, createModel, hotwordRows } from "../frontend/model";
@@ -18,7 +18,7 @@ const description: SessionDescription = { session_id: "session-one", phase: "edi
   output_defaults: { json: "D:/example", document: "D:/example" }, preview: null, terminal: null };
 const audio = { name: "sample.wav", size: 15, path: "D:/recordings/sample.wav" };
 const words = new File(["synthetic spreadsheet"], "words.xlsx");
-const receipt: Receipt = { session_id: "session-one", job_id: "job", config_path: "fixture/config.json", json_directory: "fixture/json",
+const receipt: Receipt = { validation_id: "validation-1", review_enabled: false, session_id: "session-one", job_id: "job", config_path: "fixture/config.json", json_directory: "fixture/json",
   document_directory: "fixture/documents", auth_mode: "console", execution_started: false };
 
 // 生成具备真实协议字段的合成预览。
@@ -361,6 +361,19 @@ test("返回修改开始后忽略迟到的预览登记错误", async () => {
   assert.equal(page.error.value, null);
 });
 
+test("返回修改回执丢失时核对同一录音并保留输入", async () => {
+  const page = harness();
+  await preview(page);
+  page.handlers["/api/edit"] = () => { throw new Error("response lost"); };
+  page.handlers["/api/session"] = () => ({ ...description, audio: page.model.audio });
+  const before = JSON.stringify(page.form);
+  await page.actions.edit();
+  assert.equal(page.model.phase, "editing");
+  assert.equal(page.model.preview, null);
+  assert.equal(JSON.stringify(page.form), before);
+  assert.equal(page.calls.filter(call => call.path === "/api/edit").length, 1);
+});
+
 test("返回修改被拒绝保持只读预览，直到明确终态到达", async () => {
   const page = harness({ "/api/edit": () => { throw new UiError(() => "会话已交接"); } });
   await preview(page);
@@ -506,8 +519,8 @@ test("预览中的语言切换保持同一只读快照和已登记版本", async
   assert.equal(page.model.preview?.id, "preview-with-warning");
   assert.equal(localize(page.model.preview!.summary.warnings[0], "en"), "Channels will be merged before transcription.");
   assert.equal(page.calls.length, count);
-  assert.equal(page.t("confirmationMessage", { id: "session-one", model: "qwen-audio-3.1-asr-flash-filetrans" }),
-    "Confirm sending the recording in this preview to Alibaba Cloud Model Studio in the Beijing region for transcription with qwen-audio-3.1-asr-flash-filetrans. Editing session ID: session-one");
+  assert.equal(page.t("confirmationMessage", { code: "session-one.validation-1", model: "qwen-audio-3.1-asr-flash-filetrans" }),
+    "Confirm sending the recording in this preview to Alibaba Cloud Model Studio in the Beijing region for transcription with qwen-audio-3.1-asr-flash-filetrans. Confirmation code: session-one.validation-1");
 });
 
 test("修改热词与上下文和切换语言只更新本地输入，最终点击一次检查", async () => {
@@ -1210,6 +1223,51 @@ test("开页带入回听初值，用户关闭后预览及返回编辑保留最�
   assert.equal(page.calls.filter(call => call.path === "/api/session").length, 1);
 });
 
+test("多轨回听按时间定位句间空档、重叠和末尾，前后跳转不改变原句顺序", () => {
+  const rows = [
+    { index: 1, begin_ms: 0, end_ms: 1000 },
+    { index: 2, begin_ms: 9000, end_ms: 10000 },
+    { index: 3, begin_ms: 2000, end_ms: 3000 },
+  ];
+  const locate = createSentenceLocator(rows);
+  assert.deepEqual([0, 999, 1000, 1500, 2000, 3000, 9000, 10000, 500].map(locate), [1, 1, 3, 3, 3, 2, 2, 2, 1]);
+  assert.deepEqual(rows.map(row => row.index), [1, 2, 3]);
+  const overlap = createSentenceLocator([...rows,
+    { index: 4, begin_ms: 2000, end_ms: 4000 },
+    { index: 5, begin_ms: 2500, end_ms: 2800 },
+    { index: 6, begin_ms: 5000, end_ms: 5000 },
+  ]);
+  assert.deepEqual([2500, 2900, 3000, 3500, 4000, 5000, 5001].map(overlap), [3, 3, 4, 4, 6, 6, 2]);
+  const sameStart = createSentenceLocator([{ index: 4, begin_ms: 1000, end_ms: 1000 },
+    { index: 5, begin_ms: 1000, end_ms: 1500 }]);
+  assert.equal(sameStart(1000), 5, "同一时刻开始的零时长句不能覆盖正在播放的句子");
+});
+
+test("更名、改句和重置只访问待改的句子，批量保存保持原句顺序", async () => {
+  const page = reviewHarness();
+  await page.start();
+  const rows = page.document.value!.sentences;
+  const first = rows[0];
+  let firstReads = 0;
+  Object.defineProperty(rows, 0, { get: () => { firstReads++; return first; } });
+  page.renameSpeaker(0, "主持人");
+  await page.flush();
+  assert.equal(firstReads, 0);
+  page.changeSentence(2, { text: "末句修改" });
+  assert.deepEqual([...page.modifiedIndices.value], [2]);
+  page.resetSentence(2);
+  await page.flush();
+  assert.equal(firstReads, 0);
+  assert.equal(page.modifiedIndices.value.size, 0);
+  page.changeSentence(2, { text: "先改末句" });
+  page.changeSentence(1, { text: "后改首句" });
+  await page.flush();
+  assert.deepEqual(page.calls.at(-1)?.payload, { revision: 2, sentences: [
+    { index: 1, text: "后改首句", speaker_id: 0 }, { index: 2, text: "先改末句", speaker_id: null },
+  ] });
+  page.dispose();
+});
+
 test("回听保存串行发送快照，等待中新增输入随后保存且不回写旧文本", async () => {
   const page = reviewHarness();
   await page.start();
@@ -1290,7 +1348,6 @@ test("导出前保存完成，只返回本次结果，之后继续编辑不跟�
   assert.equal(delivery?.status, "COMPLETE");
   assert.equal(page.document.value?.revision, 1);
   assert.equal("delivery" in page.document.value!, false);
-  assert.equal("export_revision" in page.document.value!, false);
   assert.equal(page.editable.value, true);
   page.changeSentence(2, { text: "导出后修改" });
   assert.equal(page.dirtyCount.value, 1);
@@ -1413,29 +1470,47 @@ test("取消目录选择只保留导出前保存的草稿，不生成或记录�
   assert.equal(page.document.value!.revision, 1);
   assert.equal(page.document.value!.sentences[0].text, "取消前保存");
   assert.equal("delivery" in page.document.value!, false);
-  assert.equal("export_revision" in page.document.value!, false);
   assert.equal(page.operation.value, null);
   assert.equal(page.editable.value, true);
   page.dispose();
 });
 
 test("部分或全部导出失败只提示本次结果，保留已生成文件并保持稿件不变", async () => {
+  const busy = { zh: "关闭占用文件后重试。", en: "Close the open file and retry." };
+  const limit = { zh: "请检查单元格长度。", en: "Check the cell length." };
   for (const status of ["PARTIAL", "FAILED"] as const) {
     const page = reviewHarness();
     await page.start();
     const before = JSON.stringify(page.document.value);
     const delivery: ReviewDelivery = { status, files: {
-      docx: { status: "FAILED", message: "synthetic file error" },
-      ...(status === "PARTIAL" ? { xlsx: { status: "READY", path: "D:/fixture/reviewed.xlsx" } as const } : {}),
+      docx: { status: "FAILED", message: busy },
+      xlsx: status === "PARTIAL" ? { status: "READY", path: "D:/fixture/reviewed.xlsx" } : { status: "FAILED", message: limit },
     }, message: "synthetic" };
     page.handlers.export = async () => ({ ok: true, cancelled: false, delivery });
     assert.deepEqual(await page.exportDocuments(), delivery);
     assert.equal(JSON.stringify(page.document.value), before);
     assert.equal(page.error.value?.describe("zh-CN"), translate("zh-CN", status === "PARTIAL" ? "reviewExportPartial" : "reviewExportFailed"));
+    assert.deepEqual(page.error.value?.details, [
+      ...(status === "FAILED" ? [{ field: "Excel", message: limit }] : []),
+      { field: "Word", message: busy },
+    ]);
     assert.equal(page.operation.value, null);
     assert.equal(page.editable.value, true);
     page.dispose();
   }
+});
+
+test("导出目录不可用时展示本次目录原因，再次导出成功即清空", async () => {
+  const page = reviewHarness();
+  await page.start();
+  const message = { zh: "请重新选择保存目录。", en: "Choose a different folder." };
+  page.handlers.export = async () => ({ ok: true, cancelled: false, delivery: { status: "FAILED", files: {}, message } });
+  await page.exportDocuments();
+  assert.deepEqual(page.error.value?.details, [{ message }]);
+  page.handlers.export = undefined;
+  await page.exportDocuments();
+  assert.equal(page.error.value, null);
+  page.dispose();
 });
 
 test("离页仅关闭在场连接，缓存恢复不重读或覆盖未保存稿件", async () => {

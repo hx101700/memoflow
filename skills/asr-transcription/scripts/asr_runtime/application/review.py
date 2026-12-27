@@ -87,6 +87,7 @@ class ReviewSession:
         self._exporting = False
         self._preparing_audio = False
         self._revision = 0
+        self._source_speakers = {row.speaker_id for row in self._source.sentences if row.speaker_id is not None}
         self._changes: dict[int, ReviewSentence] = {}
         self._names: dict[int, str] = {}
         self._selected_path: str | None = None
@@ -187,12 +188,18 @@ class ReviewSession:
 
     def _sentences(self) -> tuple[Sentence, ...]:
         """从原句子合并正文、归属和姓名，保留原时间与顺序。"""
+        if not self._changes and not self._names:
+            return self._source.sentences
         result = []
         for original in self._source.sentences:
             change = self._changes.get(original.index)
             speaker = change["speaker_id"] if change else original.speaker_id
+            name = self._names.get(speaker) if speaker is not None else None
+            if not change and not name:
+                result.append(original)
+                continue
             result.append(replace(original, text=change["text"] if change else original.text,
-                                  speaker_id=speaker, speaker_name=self._names.get(speaker) if speaker is not None else None))
+                                  speaker_id=speaker, speaker_name=name))
         return tuple(result)
 
     def _bind_audio(self, path: Path, kind: Literal["original", "mono", "preview"]) -> None:
@@ -270,12 +277,14 @@ class ReviewSession:
             raise ReviewError("回听录音不可用或已发生变化，请重新选择原录音。",
                               "The recording is unavailable or has changed. Select the original recording again.", "audio") from exc
 
-    def description(self) -> dict[str, object]:
-        """返回已保存校对内容、文字版本和音频可用性。"""
+    def description(self, *, probe: bool = False) -> dict[str, object]:
+        """复用探测只返回任务与关闭状态，页面读取时才合并校对内容。"""
         with self._lock:
+            if probe:
+                return {"job_id": self.job_id, "closed": self._closed}
             sentences = self._sentences()
-            speakers = {sentence.speaker_id for sentence in (*self._source.sentences, *sentences)
-                        if sentence.speaker_id is not None} | self._names.keys()
+            speakers = self._source_speakers | self._names.keys()
+            speakers.update(row["speaker_id"] for row in self._changes.values() if row["speaker_id"] is not None)
             return {"job_id": self.job_id, "skill_version": self.runtime.skill_version, "model": self.config["model"],
                     "source_name": self.config["audio"]["name"], "revision": self._revision,
                     "sentences": [{"index": sentence.index, "begin_ms": sentence.begin_ms, "end_ms": sentence.end_ms,
@@ -299,7 +308,12 @@ class ReviewSession:
                     changes.pop(index, None)
                 else:
                     changes[index] = change
-            names = {**self._names, **self._validate_speakers(payload.get("speakers", []))}
+            names = self._names.copy()
+            for identifier, name in self._validate_speakers(payload.get("speakers", [])).items():
+                # 原稿中的编号默认没有姓名，新增编号即使未命名也要保留。
+                if identifier in self._source_speakers and identifier not in names and not name:
+                    continue
+                names[identifier] = name
             if changes == self._changes and names == self._names:
                 return {"ok": True, "revision": self._revision}
             return {"ok": True, "revision": self._write_draft(changes, names, self._selected_path,

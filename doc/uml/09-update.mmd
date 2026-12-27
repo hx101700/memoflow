@@ -6,7 +6,7 @@ participant S as 已安装Skill
 participant G as GitHub正式Release
 participant E as Python bootstrap
 participant W as 本次工作目录
-participant H as web模块
+participant H as web／review_web模块
 participant B as 宿主开链接工具
 U->>C: 请求转写，或明确检查／更新此Skill，可提供新ZIP
 opt 用户提供新ZIP
@@ -21,20 +21,22 @@ opt 新录音替换本次旧配置页，或用户明确更新
             C->>H: cancel --session 本次活动页面编号
         end
         H-->>C: 主结果及清理警告；失败恢复路径见图03
-        break 取消失败且服务存活／未知，或记录不可读
+        break not_found或取消失败，原服务仍存活或状态未知
             C->>U: 报告实际错误，保留页面与记录
         end
         C->>H: 等待原serve退出，释放共享句柄
-        Note over C,H: 缺连接或PID已确认退出可由取消入口收尾<br/>清理警告按主结果继续；保留本次录音及回听要求<br/>已交接任务保持原生命周期
+        Note over C,H: 有残留连接且确认原PID退出时才离线收尾<br/>缺连接和终态时返回not_found，核对原工作目录<br/>已交接任务保持原生命周期
     else 人工回听且用户明确要求更新
         C->>U: 请先完成当前校对保存
-        C->>S: review-close --job 原编号；等待原review退出
+        C->>H: 原工作目录执行review-close --job 原编号<br/>已核对新ZIP时用原Python运行暂存新包入口
+        H-->>C: 确认关闭或报告错误（图10）
+        C->>H: 确认结束后等待原review退出
     end
 end
 break 已核对新ZIP，按手动安装流程完成本次更新
     C->>S: 等待该安装的全部命令退出，核对资源与工作目录边界
     C->>S: 用新包重建专用资源目录；重新读取SKILL.md
-    C->>E: 基础Python执行bootstrap --cleanup-old-cache
+    C->>E: 已有基础Python时执行bootstrap --cleanup-old-cache<br/>全新工作目录先按图02准备私有运行时
     E->>W: 复用原环境、凭据及任务，准备依赖
     E-->>C: 本次环境准备结果及附带警告
     alt 环境准备成功
@@ -53,14 +55,14 @@ else 存在发行清单
     P->>S: 独占打开assets/update.lock
     alt 读取保护失败
         P->>P: failed，repair_required=true
-    else 其他业务持有共享句柄
+    else 其他业务共享使用或另一更新正在进行
         P->>P: deferred，未联网、不记检查日期
     else 获得独占句柄
         P->>S: 读取清单和日检记录，检查上次覆盖结果
         alt 安装状态不明或覆盖未完成
             P->>P: failed，repair_required=true
         else 今天已检查，且未传check-now
-            P->>P: checked_today，返回last_status<br/>移除更新说明字段
+            P->>P: checked_today，返回last_status<br/>不重复展示更新说明
         else 需要检查
             P->>S: 先写今天日期与checking
             alt 首次记录写入失败
@@ -93,7 +95,7 @@ else 存在发行清单
                         P->>S: 替换受管文件，删除旧清单独有文件
                         alt 覆盖完成
                             P->>S: 最后发布新manifest
-                            P->>P: updated，installed_version为新版<br/>附该版本release_url和release_notes
+                            P->>P: updated，installed_version为新版
                         else 覆盖失败
                             P->>S: 从内存恢复原文件，移除新增文件及目录
                             P->>P: failed，按恢复结果设置repair_required
@@ -101,15 +103,18 @@ else 存在发行清单
                         P->>P: 清理本次下载与暂存
                     end
                 end
-                P->>S: 保存实际结果
+                P->>S: 保存日检结果，不写入发布链接与正文
                 opt 最终记录保存失败
                     P->>P: 附record_error，保留真实安装结果
+                end
+                opt updated
+                    P->>P: 仅在本次回执附release_url与release_notes
                 end
             end
         end
     end
 end
-P-->>C: JSON回执，释放已取得的句柄
+P-->>C: 标准输出为ASCII转义JSON，释放已取得的句柄
 Note over P,G: 仅网络／断流、HTTP408／429／5xx使用重试预算<br/>其他HTTP状态、证书验证、资料／文件校验及覆盖错误不重试
 Note over P,W: 只有repair_required=true返回非零；deferred不消耗检查机会<br/>日检按整次操作计数，含最多两次额外重试；最终失败当天不自动重查<br/>工作目录不参与覆盖
 Note over P,S: asr.py的共享读取保护同时覆盖配置页与回听页<br/>回听服务未退出时保持当前文件并暂缓更新
@@ -120,7 +125,7 @@ else 安装可继续
     opt updated
         C->>S: 重新读取SKILL.md
         C->>E: 基础Python执行bootstrap --cleanup-old-cache
-        E->>W: 准备新版依赖，成功后清理旧下载缓存
+        E->>W: 按图02准备新版依赖，成功后清理旧下载缓存
         break 环境准备失败
             E-->>C: 具体失败回执
             C->>U: Skill已更新，环境准备未完成<br/>停止本次业务，按错误说明修复
@@ -158,4 +163,4 @@ else 安装可继续
         end
     end
 end
-Note over C,H: 可恢复failed、当天失败缓存、deferred、unmanaged及附带警告<br/>新录音继续开页，核对预览后的确认才使用session_id交接<br/>其他对话服务、回听或已交接任务保持原生命周期
+Note over C,H: 可恢复failed、当天失败缓存、deferred、unmanaged及附带警告<br/>新录音继续开页，交接使用本版预览的确认码（图03）<br/>其他对话服务、回听或已交接任务保持原生命周期

@@ -124,14 +124,12 @@ export function useTranscription(api: Api, view: ViewEffects, t: Translate, make
 
   // 清除已改单元格的旧错误；重复组保留到只剩一个未改词条。
   function hotwordsChanged(key?: number, field?: HotwordField): void {
-    if (key !== undefined) {
-      const group = model.hotwords.issues.find(issue => issue.key === key && issue.duplicate_group !== undefined)?.duplicate_group;
-      model.hotwords.issues = model.hotwords.issues.filter(issue =>
-        !(issue.key === key && (!field || issue.field === field)));
-      if ((!field || field === "text") && group !== undefined &&
-          model.hotwords.issues.filter(issue => issue.duplicate_group === group).length < 2) {
-        model.hotwords.issues = model.hotwords.issues.filter(issue => issue.duplicate_group !== group);
-      }
+    const issues = model.hotwords.issues;
+    if (key !== undefined && issues.some(issue => issue.key === key && (!field || issue.field === field))) {
+      const group = issues.find(issue => issue.key === key && issue.duplicate_group !== undefined)?.duplicate_group;
+      const remaining = issues.filter(issue => !(issue.key === key && (!field || issue.field === field)));
+      const lastDuplicate = group !== undefined && remaining.filter(issue => issue.duplicate_group === group).length < 2;
+      model.hotwords.issues = lastDuplicate ? remaining.filter(issue => issue.duplicate_group !== group) : remaining;
     }
     if (error.value?.field === "hotword_rows" && !model.hotwords.issues.length) error.value = null;
   }
@@ -341,6 +339,14 @@ export function useTranscription(api: Api, view: ViewEffects, t: Translate, make
         await resumeEditing();
       } catch (reason) {
         if (!active()) return;
+        // 返回请求可能已生效。只读一次当前状态，保留本页尚未提交的输入。
+        const current = await api.request("/api/session").catch(() => null);
+        if (!active()) return;
+        if (current?.terminal) return ended(current.terminal);
+        if (current && current.session_id === model.session?.session_id && current.phase === "editing" &&
+            !current.preview && current.audio?.audio_id === model.audio?.audio_id) {
+          return resumeEditing();
+        }
         model.phase = "preview";
         fail(reason);
       }

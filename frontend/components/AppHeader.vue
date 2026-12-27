@@ -14,7 +14,7 @@ const emit = defineEmits<{ home: [] }>();
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#page-title" @click.prevent="emit('home')">
-        <ElIcon class="brand-mark" :size="22" aria-hidden="true"><Headset /></ElIcon>
+        <ElIcon class="brand-mark" :size="18" aria-hidden="true"><Headset /></ElIcon>
         <span class="brand-label"><span>MemoFlow</span><ElText v-if="version !== undefined" class="skill-version" type="info" size="small">{{ version ? `v${version}` : t('developmentBuild') }}</ElText></span>
       </a>
       <div class="appearance-controls">
@@ -23,6 +23,7 @@ const emit = defineEmits<{ home: [] }>();
         </ElSelect>
         <ElSelect id="theme" v-model="theme" :aria-label="t('theme')" class="theme-select">
           <template #prefix><ElIcon :size="16" aria-hidden="true"><component :is="theme === 'system' ? Monitor : theme === 'light' ? Sunny : Moon" /></ElIcon></template>
+          <template #label="{ label }"><span class="theme-label">{{ label }}</span></template>
           <ElOption value="system" :label="t('system')" /><ElOption value="light" :label="t('light')" /><ElOption value="dark" :label="t('dark')" />
         </ElSelect>
       </div>

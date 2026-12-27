@@ -241,7 +241,7 @@ class BailianContractTests(RuntimeTestCase):
             "json_directory": "default", "document_directory": "default",
         })
         session.preview_ready(preview["validation_id"])
-        job_id = session.confirm()["job_id"]
+        job_id = session.confirm(preview["validation_id"])["job_id"]
 
         def local_recognition(runtime, command, private):
             # 仅fixture改端点和输入URL；产品入口不开放端点覆盖，也不使用真实音频URL。

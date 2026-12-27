@@ -1,8 +1,172 @@
-# 百炼 CLI 2.14.0 适配与复用审查
+# 百炼 CLI 2.28.0 适配与复用审查
+
+2026-12-27 核对 [GitHub 最新正式版](https://github.com/modelstudioai/cli/releases/tag/v2.28.0)、[npm 正式包](https://registry.npmjs.org/bailian-cli/2.28.0) 与 [2.14.0 至 2.28.0 的源码差异](https://github.com/modelstudioai/cli/compare/v2.14.0...v2.28.0)。Git 标签 `v2.28.0` 指向 `69a899146aa3089bcf399953cc527ef7f6772957`。以下结论针对本地 dev 上的适配，已发布的 MemoFlow v0.1.7 仍使用 BL 2.14.0。
+
+## 集成决定
+
+本次保留转写工单、固定模型、临时 OSS、同任务执行和回听交付。主要改动集中在账号登录与首次模型调用的衔接。两种认证方式共享原有上传、识别、轮询与保存实现。
+
+| 关切 | 源码核对与选择 |
+| --- | --- |
+| 控制台授权 | [登录回调](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/commands/src/commands/auth/login-console.ts) 可只保存会话。[auth status](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/commands/src/commands/auth/status.ts) 提供本地状态，账号模式只接受已配置的模型 Key 或中国站北京控制台会话。保留现有系统浏览器入口，用户无需另行授予 OpenAPI 权限。 |
+| 首次模型调用 | [授权中间件](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/runtime/src/middleware.ts) 在命令主体之前调用 [ensureModelApiKey](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/auth/model-api-key.ts)。缺 Key 时先按已保存身份解析工作空间，再由 BL 申请和持久化普通 Key。官方请求指定 `authSetMode: All`。用户如需指定权限范围，可自行提供相应 Key。未增加测试性模型调用。 |
+| 固定北京 | 识别时显式覆盖地址会禁用建 Key。账号模式通过工作区 default 的 `base_url` 固定北京。登录后及账号转写准备时，仅在地址缺失或不同时调用 [config set](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/config/store.ts)。[配置加载器](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/config/loader.ts) 遇到损坏 JSON 可回退空对象，因此地址迁移先核对原件可读。安装、更新、回听均不迁移该地址。指定 Key 仍通过环境注入并显式传北京地址。 |
+| 代理与预发 | [control-plane.ts](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/config/control-plane.ts) 在启用预发后能改写共享和空间推理主机。只剔除启用开关 `BAILIAN_PRE` 即可使预发分支失效。用户代理和证书继续原样继承。 |
+| 失效 Key 与重试 | BL 对缺失 Key 能自动创建，对已保存且遭拒的 Key 则[提供错误提示](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/runtime/src/error-handler.ts)。保留 MemoFlow 已授权的账号模式首次 401＋InvalidApiKey 单次恢复。BL 在[鉴权兑换](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/auth/exchange.ts)中可对临时错误重试一次，持续失败可冷却至少五分钟。该行为限于兑换凭据，Python 不追加兑换重试，也不扩大 ASR 重传范围。 |
+| 诊断和额度 | `bl doctor ask` 可发起付费模型请求。`benefit free-tier` 查账号额度，写入开关还涉及付费选择。现有 doctor 只检查私有运行环境，错误按 ASR 回执解释。保留本地诊断和错误字典，无自动问诊、改计费或工单操作。 |
+| ASR 及本机交付 | 识别、路由、即时热词、JSON 请求及轮询实现与基线相同。临时上传新增的支持检查供其他入口使用。热词仍只接收 JSON 参数，保留 Windows 命令长度检查。单文件 `--out`、退出码和空结果核验保持。当前 CLI 没有可替代本机回听、编辑草稿、三格式排版或工作目录准备的等价入口。 |
+
+## 来源与依赖边界
+
+- 逐项对照前一轮的 44 个上游路径，按 LF 统一换行后 11 个内容相同、33 个变化，含配置、打包元数据、依赖锁和运行时代码。新增核对模型 Key 创建、鉴权兑换、预发路由、配置存储及 Windows 退出处理。完整检查结果见 [验证记录](ACCEPTANCE.md)。
+- 私有 npm 按官方源维护锁，CLI、core、commands、runtime 四个包均为 2.28.0。锁含根条目从 59 项变为 68 项。其余版本变化涉及 `@openagentpack/sdk`、`b4a`、`bare-buffer`、`bare-events`、`bare-fs`、`bare-url`、`undici`。新增九个间接依赖见[锁文件](../skills/asr-transcription/scripts/bailian/package-lock.json)。CLI 要求 Node ≥18.17.0，现有私有 Node 24.21.0 满足，无需更换运行时。
+- 保持 `npm ci --ignore-scripts`、`DO_NOT_TRACK=1` 和 `NO_UPDATE_NOTIFIER=1`。BL 的安装钩子、遥测及后台检查不会替代 MemoFlow 的轻量包更新。BL 版本仍以安装锁与入口回执核验，无全局安装。
+- 本地取证存放在忽略目录 `.runtime/bl-2.28.0-upstream/`。GitHub API 匿名查询本次触及限流，改用官方 Release 最新页重定向、Git 标签、标签源码和 npm 元数据交叉核对。清单以固定标签的中英文日志为准。
+
+## 2.14.0 → 2.28.0 的逐版变更与处理
+
+以 [2.28.0 中文日志](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L9-L312) 为清单，与 [英文日志](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.md?plain=1#L9-L312) 的版本和顶层条数核对。基线之后共 **19 个正式版本、107 条**。每版按日志顺序逐条列出，2.16.0 的 `--no-browser` 子项随 OAuth 登录记录。预发布标签 `v2.27.1-beta.459` 没有独立的正式版日志段落，不重复计数。
+
+版本链接定位到目标日志中的原文，日期取日志标题。提交列记录各自的正式版标签指向。标为候选的功能本次不引入，其他非转写功能按右列说明保留现行流程。
+
+| 官方变更 | 日期 | 标签提交 | 下表编号 |
+| --- | --- | --- | --- |
+| [2.14.0 基线](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/CHANGELOG.zh.md) | 2026-11-27 | `5ef7a89adc4437aac7c8cf122428f0148c59973b` | — |
+| [2.14.1](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L295-L311) | 2026-12-01 | `7bfba6ae4fdab98a3360c941b0ce8e602aac185d` | 1–7 |
+| [2.15.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L289-L293) | 2026-12-01 | `a65a1c254028d87f56f96a7cc64bfd751b6fca08` | 8 |
+| [2.15.1](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L276-L287) | 2026-12-02 | `9b3d6f04a8a454be9bb5cd42b3501a18690832c2` | 9–13 |
+| [2.16.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L258-L274) | 2026-12-02 | `8a309162bc0ad18a041f55e6de062d6be192cc03` | 14–17 |
+| [2.17.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L245-L256) | 2026-12-03 | `d274924ac4d8fd89d11ea6cdad3f0d4d3f7b0388` | 18–22 |
+| [2.18.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L231-L243) | 2026-12-03 | `874be4065a884e442fe96e618b8beaae1b3d0533` | 23–28 |
+| [2.18.1](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L224-L229) | 2026-12-04 | `ae2c61fe2dafbb6ab9940f210a496fa5e3923db3` | 29–30 |
+| [2.18.2](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L218-L222) | 2026-12-04 | `3a27f4b6188781a4ae27a504b5a281dfd206cce7` | 31 |
+| [2.19.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L212-L216) | 2026-12-07 | `41b27e19faa5c3ee3d5708d7514e94f1f27ab69e` | 32 |
+| [2.20.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L204-L210) | 2026-12-08 | `1a30c19827ac770560f3346392f6d887763aa331` | 33–35 |
+| [2.21.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L193-L202) | 2026-12-09 | `2dbad6dcdc936f7df1e425b0ca4a238825acfe03` | 36–38 |
+| [2.22.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L177-L191) | 2026-12-11 | `22387bccf65147286aee9aca9c74242048efae1d` | 39–43 |
+| [2.23.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L150-L175) | 2026-12-15 | `b4ed305ab2745019a4693c4675798c1385ae5d3a` | 44–56 |
+| [2.24.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L128-L148) | 2026-12-16 | `da3f6fc42bd5ac3f18aa99b93c29fe76cf4f345e` | 57–64 |
+| [2.25.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L98-L126) | 2026-12-17 | `b06918b02a30b63fbf82b97a1c3c7660c3626292` | 65–74 |
+| [2.26.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L75-L96) | 2026-12-23 | `b65a522a9f833f8d0be006e1d1f38ccdd79e3749` | 75–83 |
+| [2.27.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L51-L73) | 2026-12-23 | `e8c3e396802f9e242f3bd4e9d6ac55aeaabc515b` | 84–93 |
+| [2.27.1](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L39-L49) | 2026-12-24 | `0a2a6dff8f17afd00106ff60ab626567e85f3091` | 94–97 |
+| [2.28.0](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/CHANGELOG.zh.md?plain=1#L9-L37) | 2026-12-25 | `69a899146aa3089bcf399953cc527ef7f6772957` | 98–107 |
+
+| # | 版本 | 官方变化 | 对 MemoFlow 的影响和处理 |
+| --- | --- | --- | --- |
+| 1 | 2.14.1 | `finetune create` 用 `parameter_sources` 区分用户值、配置默认或推荐值、训练选项与 Profile 默认值。 | 转写配置由用户预览确认，不读取训练超参来源。 |
+| 2 | 2.14.1 | `finetune price` 新增批大小、最大长度，回显估价超参。 | 训练估价不能给出按录音计量的 ASR 费用。 |
+| 3 | 2.14.1 | `dataset upload/validate` 将文本、CPT、决策、TTS 上限调至 300 MB，图像/视频 ZIP 至 1 GB，可从首条 `data.jsonl` 推断类型。 | 适用于训练集。录音走临时 OSS，大小限制保持。 |
+| 4 | 2.14.1 | 整数型文本训练 `batch_size` 必须为正整数且是 2 的幂。 | 单文件识别不配置训练批量。 |
+| 5 | 2.14.1 | RL 合并配置与 `--hp` 后要求 `max_prompt_length < max_length`，预演同样检查。 | ASR 上下文按识别规则校验，不能套用训练长度约束。 |
+| 6 | 2.14.1 | 控制台空间匹配失败的 `hint` 增加目标 ID、命中数及至多 10 个可见 ID。 | **共享鉴权**。建 Key 时若 Profile 指定空间，BL 可走[空间查询](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/console/workspace.ts)。保留脱敏错误字段，不转发含空间清单的 `hint`。 |
+| 7 | 2.14.1 | 数据集上传失败增加拒绝文件、数量、错误码、响应结构、大小和格式诊断。 | 录音上传不走数据集接口，不改 ASR 错误解析。 |
+| 8 | 2.15.0 | `connector tools/schema/call` 支持查工具和授权账号、读参数、按账号调用。 | **后续集成候选**。本机交付文件不需要代用户调用外部账号。 |
+| 9 | 2.15.1 | `deploy price` 支持 LoRA、CU、PTU、TPM-MU、MU、PTU-v2 六类目录或订单询价。 | 使用公共模型，不采购专属部署。 |
+| 10 | 2.15.1 | `finetune price` 可按 MTU 规格、数量和时长估算后付费，无需数据集。 | 识别不占用预购或按时计价的训练单元。 |
+| 11 | 2.15.1 | 视觉与混合训练估价增加像素、步数、Token 长度和混合比例，万相图像按模型规则估算，未知费用省略。 | 录音转写不创建视觉或混训任务。 |
+| 12 | 2.15.1 | 精调费用查询、任务详情和跟踪可用控制台单价补齐目录缺价。 | 本地执行记录不计算精调费用。 |
+| 13 | 2.15.1 | MTU 任务查询和跟踪停止按 Token 估费。 | 不改变识别额度或欠费错误的解释。 |
+| 14 | 2.16.0 | `auth login --oauth` 增加国内/国际站浏览器授权、控制台及 OpenAPI 续期，可与其他凭据共存。`--no-browser` 可异机授权后粘贴回调，无本地监听。 | **登录候选**。保留现用国内 `--console`，避免额外引入 OpenAPI 授权或传递回调。模型 Key 的处理见 2.23.0。 |
+| 15 | 2.16.0 | `auth generate-access-token` 可复用已存的 OpenAPI 凭据，包括 OAuth，缺凭据时才需显式 AK/SK。 | 该令牌不直接用于模型推理，保留官方建 Key 路径。 |
+| 16 | 2.16.0 | `auth status` 展示 OAuth 会话及其托管的控制台、OpenAPI 凭据。 | **直接影响**。解析 [status](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/commands/src/commands/auth/status.ts) 的 `api_key` 和 `console` 时区分本机可用条件，不能只凭 `authenticated`、OpenAPI 或 OAuth 存在判定可转写。 |
+| 17 | 2.16.0 | `token-plan` 正确识别新加坡 Model Studio 并路由国际站 OpenAPI。 | 固定北京普通模型接口，不启用国际套餐。 |
+| 18 | 2.17.0 | 新增 `eval`，管理对象、基线、维度、任务、用例、标注、分桶、报告及排行。 | **后续评测候选**。本轮合约检查不上传用户录音做人审或模型评测。 |
+| 19 | 2.17.0 | 评测集增加按 schema 的本地验证、创建、发布、分组筛选和版本轮询。 | 本地热词表和草稿不属于评测集，继续使用现有校验。 |
+| 20 | 2.17.0 | 评测任务校验合并配置与基线，依场景设置并发并跨页找对象。 | 单个 ASR 工单没有评测基线或多对象调度。 |
+| 21 | 2.17.0 | 评测异步操作覆盖在途超时和中断，失败、过期任务按失败处理。 | **核对共享轮询**。[`recognize.ts`](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/commands/src/commands/speech/recognize.ts) 和 [`polling.ts`](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/runtime/src/utils/polling.ts) 与基线相同，仍按剩余预算睡眠，未增加在途硬截止或云端取消。保留进程时限。 |
+| 22 | 2.17.0 | 修复评测集空行采样、未采样媒体引用、按目录匹配及大文件同步读取。 | 录音仍经 [`files/upload.ts`](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/files/upload.ts) 整文件读取，不能据此解除本机内存限制。 |
+| 23 | 2.18.0 | `embedding create` 支持文本、图像、视频及融合向量，可输出完整向量。 | **后续语义检索候选**。查本机任务只需录音名和时间，不外发转写正文。 |
+| 24 | 2.18.0 | `rerank` 可按文本或多模态模型重排参数或文件提供的候选文档。 | **后续检索候选**。任务选择按原始元信息确认，不以相关性替换身份匹配。 |
+| 25 | 2.18.0 | `text chat` 支持网页检索、抓取、代码执行、图片搜索等工具，Responses 可向末条用户消息附图。 | **后续纪要候选**。识别与校对不需要 Chat、联网检索或执行代码。 |
+| 26 | 2.18.0 | `vision describe --ocr-task` 可走原生 OCR，覆盖通用识别、关键字段、表格、文档、公式、文本及多语种。 | 热词 Excel 本地解析有结构化单元格，不改用云端 OCR。 |
+| 27 | 2.18.0 | 横幅、配置页、文档和恢复提示优先引导 OAuth，保留控制台登录和模型 Key 提示。 | **登录引导变化**。现用 `--console` 仍受支持，不从提示文本推断模型 Key。首次推理的新版语义见 2.23.0。 |
+| 28 | 2.18.0 | `BAILIAN_PRE` 可改写 DashScope、批处理和空间 MaaS 主机。RL/OPD 沙箱管理网关例外。 | **直接影响**。[预发改写](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/config/control-plane.ts)也覆盖显式北京主机，子进程需隔离预发设置，保留正常网络代理与证书继承。 |
+| 29 | 2.18.1 | `usage freetier --all` 未指定模型且开启用尽即停时只处理有额度的模型。 | 识别仅解释服务端额度拒绝，不代用户修改计费开关。 |
+| 30 | 2.18.1 | ParseX 帮助移除预发空间域名。 | 文档解析帮助不决定 ASR 路由，预发隔离见上一版。 |
+| 31 | 2.18.2 | `finetune mtu` 查询规格、库存、适配、实例与用量，支持购买、扩缩、续费、退订、预演和订单跟踪，计费操作须确认。 | 公共识别不办理训练资源订单，不增加询价或购买步骤。 |
+| 32 | 2.19.0 | AEM 统计改用已验证的主账号 ID 作为 `uid`，原安装标识移至 `device_id`。 | **共享遥测**。继续设置 `DO_NOT_TRACK=1`，BL 跳过[命令统计](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/telemetry/tracker.ts)及登录时为统计查询账号 ID，无需新增本地标识或清理历史配置。 |
+| 33 | 2.20.0 | `managed-agent usage` 增加空间、Agent 和会话汇总及空间、Agent 趋势，支持表格与 JSON。 | MemoFlow 的本机编辑会话没有托管 Agent 用量，不能用于统计 ASR 任务。 |
+| 34 | 2.20.0 | 托管 Agent 创建参数或 `agents.yaml` 可绑定已发布的知识检索服务。 | **后续知识检索候选**。当前识别增强直接传热词与上下文，不新建云端 Agent。 |
+| 35 | 2.20.0 | 托管会话可经 `--resource` 或 YAML 默认资源挂载记忆库。 | **后续个性化候选**。回听草稿按本机任务持久化，不挂载云记忆。 |
+| 36 | 2.21.0 | **不兼容**。视频生成与参考生成默认 HappyWan，要求空间域名，异步返回主机和配置。可指定旧模型，套餐及旧专用参数另有选模规则。时长改由模型决定，HappyWan 接受 −1 或 2–45 的整数。 | 视频模型才有这些空间和时长要求。固定 ASR 不接收视频生成参数，也不切换到 HappyWan。 |
+| 37 | 2.21.0 | 尾帧选用 Profile 图生视频模型，帮助和界面说明时长默认值并保留空配置。 | MemoFlow 表单独立于 BL 视频配置页，录音时长仍由本机探测。 |
+| 38 | 2.21.0 | 视频预演不上传、隐藏 Data URI 并校验画音配对。编辑限制模型，套餐允许显式 HappyWan，地区型号复用时长和参考音频规则，旧模型继续省略零时长。 | 视频预演不能代替本机转写预览或音轨合并。ASR 不走视频编辑、参考素材或套餐分支。 |
+| 39 | 2.22.0 | `memory library/rule/entity` 管理记忆库与抽取规则，查统计和用户。删规则须库及项目 ID，删库走控制台。 | **后续反馈学习候选**。任务 ID 和本机校对稿不映射到云端记忆实体。 |
+| 40 | 2.22.0 | `memory sync` 可按用户导入本机文件或目录，支持预演、正文或事实抽取，每次重提所选内容。 | 不能替代草稿增量保存，重复同步还会重复外发。保留本机校对。 |
+| 41 | 2.22.0 | 知识 Agent 六个开关使用布尔值并兼容旧字符串，服务按草稿、已发布、已编辑筛选，删除需按 ID 查空。 | ASR 快照和状态查询未使用知识服务字段，不迁移配置。 |
+| 42 | 2.22.0 | 记忆搜索 `top-k` 限整数 1–100，Pro/Lite 版本名忽略大小写。 | 本机任务按元信息查找，不消费记忆搜索参数。 |
+| 43 | 2.22.0 | 类 Unix 下 OAuth 无浏览器登录可用 Ctrl+Z 退出隐藏输入并恢复终端。 | Windows 控制台浏览器授权没有隐藏回调输入，不改取消流程。 |
+| 44 | 2.23.0 | **不兼容**。`bl update --to` 持续锁定版本，直到再次执行不带 `--to` 的更新。 | 不能替代项目锁。MemoFlow 还要配套安装整组依赖并核验入口版本。 |
+| 45 | 2.23.0 | **不兼容**。非交互命令只提示新版，不再静默安装。 | **共享启动流程**。只提示仍可能查询版本，继续用 `NO_UPDATE_NOTIFIER=1` [跳过查询](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/runtime/src/middleware.ts)。 |
+| 46 | 2.23.0 | 更新退出成功可能已回滚，`restored` 或 `unchanged` 分别说明恢复旧版或未更新。 | 项目通过私有 npm 安装并核对实际 `--version`，不解析 `bl update` 回执。 |
+| 47 | 2.23.0 | 普通更新可替换已撤回版本，保留仍在发布的较新版本并标记 `ahead`。 | 不自动降级工作目录。目标版本仍由 MemoFlow 锁和安装校验决定。 |
+| 48 | 2.23.0 | npm 更新改用配置的 registry。 | BL 自更新保持关闭。项目自行隔离 npm 配置与安装源。 |
+| 49 | 2.23.0 | Windows 按 PowerShell 启动 `.ps1` 入口，失败时恢复全部发布的二进制。 | 本项目直接用私有 Node 运行 BL 的 `.mjs`，ZIP 更新器仍负责 Skill 资源。 |
+| 50 | 2.23.0 | 新增 Qwen-Audio 3.0 TTS 全参 SFT，可用 OSS 或文件 ID。验证集只接受 OSS，至多 100 条，训练轮数 5–15，预演可估费。 | 语音合成训练不能替代文件识别或说话人区分，不提交录音训练。 |
+| 51 | 2.23.0 | `dataset validate` 支持 `tts-eval`，按 WAV 头、说话人一致性、短片段和每人 30 分钟门槛检查 TTS 数据。 | 训练数据要求不适用于单次录音，保留本机探测与声道准备。 |
+| 52 | 2.23.0 | 首次模型命令可按已存控制台身份建普通 Key、写回 Profile 并按需解析空间域名。显式 Key、主机或对应环境覆盖会阻止建 Key。 | **直接影响，复用原生能力**。账号模式仅有会话时，原有 `--base-url` 会[阻断建 Key](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/auth/model-api-key.ts)。须限定北京配置并让 BL 自行兑换。指定 `.env` Key 保留北京地址，不建 Key。 |
+| 53 | 2.23.0 | `auth login --console` 不再主动建 Key，改到模型调用时创建，也可单独导入。 | **直接影响**。[登录回调](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/commands/src/commands/auth/login-console.ts)可能只含会话，也仍可带 Key。登录及首次 401/`InvalidApiKey` 后的恢复均须识别可供 BL 建 Key 的会话。`status` 只检查本机配置，不额外发起推理。 |
+| 54 | 2.23.0 | 控制台续期绑定原 Profile 并保留地域，切换或登出后阻止延迟写回。 | **复用官方保护**。继续隔离工作目录和 `default`。会话续期不能代替模型 Key 被拒后的单次重新授权。 |
+| 55 | 2.23.0 | 调试日志和个人记忆插件完整隐藏 V4 Key。 | **共享脱敏**。BL [保护其日志](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/utils/token.ts)。MemoFlow 的错误回执还要隐藏参数、URL 与凭据，保留本机过滤。 |
+| 56 | 2.23.0 | `text chat --batch` 优先使用批处理主机，显式主机仍优先，拒绝国际、套餐及实时地址。 | 异步录音识别走语音接口，任务轮询不使用 Batch Chat。 |
+| 57 | 2.24.0 | **不兼容**。聊天、搜索、数据集生成、文本流水线和托管 Agent 模板默认从 `qwen3.8-max` 切换到 `qwen4-max`。 | 固定 ASR 型号不读取默认文本模型，未来增加纪要时再选型。 |
+| 58 | 2.24.0 | **不兼容**。用 Token Plan Key 重新登录重置文本和视频预设为 `qwen4-max`、HappyWan，未重登的 Profile 不变。 | 账号模式使用普通控制台登录，指定 Key 由环境注入，不执行套餐 Key 登录。 |
+| 59 | 2.24.0 | HappyWan 或自动选模下使用旧视频参数时，未指定模型可改选 `wan3.0-video`。 | 识别显式传模型，音频路径也不参与视频选模。 |
+| 60 | 2.24.0 | 视频默认模型为空白时回归默认选择。 | ASR 不读取 Profile 的视频默认值。 |
+| 61 | 2.24.0 | 版本检查和手工恢复改读 npm 配置源，二进制仍走 CDN 并回退官方 npm。 | BL 自检查已禁用。私有 Node 归档依项目清单安装，不用 BL 二进制发现。 |
+| 62 | 2.24.0 | 撤回由官方 npm 确认，目标版本需配置源和官方源同时可用。 | 本项目更新核对锁定包版本和完整性，不依据 BL 镜像撤回判断改锁。 |
+| 63 | 2.24.0 | 镜像较新但官方不可达时仅提示 `official_confirm_required`，主动更新也可能返回 `unchanged`。 | 安装走 `npm ci`，不以 BL 的更新提示判定工作目录已就绪。 |
+| 64 | 2.24.0 | 部分 Windows Node 23–26 版本联网后退出前增加网络句柄收尾，绕开 libuv 断言。 | **核对运行时**。[`force-exit.ts`](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/runtime/src/force-exit.ts) 对 Node 24 仅在 24.20 之前启用。本项目固定 24.21.0，无需额外等待或替换运行时。 |
+| 65 | 2.25.0 | 新增 `usage` 用量总览、模型、趋势、分解、维度查询及 `billing` 费用总览、趋势、明细、分解、维度查询，可筛选、分组和分页，需 OpenAPI。 | **后续费用查询候选**。不为一次转写扩展 OpenAPI 授权或预查账单。 |
+| 66 | 2.25.0 | `billing export` 可等待下载、异步提交、按任务 ID 续查下载或列记录。 | 账单导出记录不属于校对稿，不能替代按 `job_id` 的三格式导出。 |
+| 67 | 2.25.0 | 弃用 `usage free/freetier/stats/summary`，分别导向新额度、开关或用量查询，保留空间范围需显式指定。 | 当前按 ASR 错误码解释额度，无旧查询命令需迁移。 |
+| 68 | 2.25.0 | `benefit free-tier` 查询账号余额、到期及用尽即停。修改开关要明确开关值和 `--yes`。 | **后续只读查询候选**。当前不改账号计费策略，不能根据一次拒绝自动切换付费。 |
+| 69 | 2.25.0 | 大账号的额度和开关状态按最多 100 个模型拆批。 | 单模型识别无账号级批量额度查询，不增加本机分页。 |
+| 70 | 2.25.0 | `cmodel import` 增加新加坡，导入主机和未显式选区的训练预检可跟随 Profile。 | 固定北京识别无自定义模型导入或训练能力预检。 |
+| 71 | 2.25.0 | `finetune rl` 在非北京官方端点提前拒绝。 | 只约束强化学习，不能替代 MemoFlow 对识别地域的限定。 |
+| 72 | 2.25.0 | **不兼容**。`workspace init` 使用已存或显式 OpenAPI 凭据，支持预演，脚本省略 `--yes` 会退出 7。 | 本机工作目录由 bootstrap 准备，不创建云工作空间。登录不补 `--yes`。 |
+| 73 | 2.25.0 | 非流式 `speech synthesize` 将音频下载纳入超时，同时终止并发请求和下载。 | 合成与 `speech recognize` 结果 JSON 分属不同实现，不削减 ASR 的上传、轮询或进程预算。 |
+| 74 | 2.25.0 | `skill init` 增加用量与账单 Skill，共享协议加入分级能力触达和推荐。 | 本地 `asr-transcription` 随 ZIP 交付，不运行官方 Skill 初始化或引入推荐步骤。 |
+| 75 | 2.26.0 | `usage/billing analyze` 默认按 UTC+8 比较近 7 天与上期，可选 1–31 天及模型，默认一次付费 `qwen4-max` Chat。 | **后续成本分析候选**。一次 ASR 授权不包含额外付费分析。 |
+| 76 | 2.26.0 | 分析可输出不覆盖的 HTML/PDF，PDF 需要 Chromium 类浏览器。实时查询用 OpenAPI，也能复用离线查询 JSON。 | 面向用量数据，不能将转写 JSON 转成 Word、Excel、Markdown，保留本机生成器。 |
+| 77 | 2.26.0 | `monitor summary` 按本机时区、深度汇总近 30 天（最多 31 天）的调用、失败、根因证据和待办，缺数标未知。 | **后续运维候选**。聚合统计无法恢复某次未落盘的转写结果，保留任务记录。 |
+| 78 | 2.26.0 | 监控报告可设告警退出级别、独立 JSON 归档，样本模式在未指定时使用深度分析。 | 监控退出码不参与 ASR 进程判断，不新增报告文件。 |
+| 79 | 2.26.0 | 国际站拒绝 MCP 管理和 `mcp tool`，`tools/call` 需显式可信地址且会传 Key。北京路由保持。 | 当前模型走北京 REST，不转发凭据到 MCP 服务。 |
+| 80 | 2.26.0 | `skill search` 支持免凭据的公共 OSS，国际站默认 OSS。列表合并 store/OSS，同名分行并标识本地目录。 | 项目按固定清单装包，不从目录搜索同名 Skill 或据列表识别安装状态。 |
+| 81 | 2.26.0 | **不兼容**。`skill update` 默认及 `--all` 覆盖 store 和 OSS。有 store 时需 Key，可按来源限定，国际站只走 OSS。 | `scripts/update.py` 更新受管 ZIP，不执行 `bl skill update`，不增加 Key 要求。 |
+| 82 | 2.26.0 | **不兼容**。`skill list/get` 的 `source` 从 `cloud` 改为 `store`，更新行增加来源，合并列表增加各目录状态，旧输入名仍可用。 | MemoFlow 更新回执来自自身更新器，不解析这些目录字段。 |
+| 83 | 2.26.0 | `bailian-cli-core` 补导出 `SkillLocation` 类型。 | Python 调用独立 CLI，前端不导入该库类型，不改 TypeScript 依赖。 |
+| 84 | 2.27.0 | `doctor ask` 按问题诊断，已有 Key 时可由付费 `qwen4-max` 规划 1–30 天取证并给出引用。 | **后续诊断候选**。MemoFlow 的 `doctor` 核对本机运行时和依赖，凭据由独立状态命令查询。 |
+| 85 | 2.27.0 | 无 Key 且问题含错误码或 HTTP 状态时，可离线检索已安装的官方文档 wiki。 | 现有错误字典随包交付，不要求用户另装 wiki 或清除 Key 才能离线解释错误。 |
+| 86 | 2.27.0 | `doctor export` 从最近诊断或指定报告导出含错误码、请求 ID、检查摘要的脱敏支持包。 | **后续支持候选**。只消费 BL 诊断报告，无法直接替代 MemoFlow 的任务错误回执。 |
+| 87 | 2.27.0 | `ticket` 支持查询、创建、回复、重开、关闭和评价阿里云工单，需 OpenAPI 身份。 | 阿里云支持工单与本机转写工单生命周期独立，不代用户提交。 |
+| 88 | 2.27.0 | 工单写入需脚本确认，可预演，国内、国际站分开。 | 不因转写失败增加确认、切换站点或写入外部工单。 |
+| 89 | 2.27.0 | `doctor ask` 提供按诊断预填的工单命令，供用户另行发起。 | 本机帮助不执行该命令，不自动发送问题内容。 |
+| 90 | 2.27.0 | 审计及推理日志按单次请求查找时，缺省时间窗由 24 小时扩为 15 天，显式时间优先。 | 本地任务查找基于持久记录，不据云日志窗口限制历史稿件。 |
+| 91 | 2.27.0 | `skill_fanout=false` 可关闭默认 Agent 链接，仅装入 BL 目录，显式 Agent 选择仍生效。 | MemoFlow 使用独立安装路径，不改变 BL 全局分发设置。 |
+| 92 | 2.27.0 | advisor 静默同步 wiki 只更新 BL 副本，Agent 链接需显式添加。 | 私有依赖安装跳过脚本，转写不调用 advisor，不创建 wiki 链接。 |
+| 93 | 2.27.0 | 缩短官方 CLI 和微调 Skill 的描述，回归检查 1024 字符上限。 | 修复只涉及这两份上游说明，本仓库继续独立校验自己的 `SKILL.md`。 |
+| 94 | 2.27.1 | 用量和账单分析保留已核实数据、图表，省略未证实解读，用 `partial` 和 `issues` 表示。 | 分析报告的部分成功语义不用于转写 JSON 或本次文档交付判定。 |
+| 95 | 2.27.1 | 用量查询对 2026-09-01 之前的日期给出按粒度重试参数，超限按含首尾区间分段，修复跨夏令时计算。 | 录音时间轴和任务检索不走用量区间 API，保持本机时间规则。 |
+| 96 | 2.27.1 | OAuth 刷新中断后先读并发续期结果，仅余旧令牌可再试一次，被服务端拒绝才要求重登。 | **共享鉴权**。现用控制台登录不依赖 OAuth 刷新，已有 OAuth 状态交给 BL 处理。不能覆盖模型 Key 失效恢复。 |
+| 97 | 2.27.1 | 控制台令牌被拒时，空间列表、额度、模型列表、套餐用量等只读请求可用同一 OAuth 身份续期后重查一次，写操作不参加该重放。 | **复用官方查询机制**。空间解析可能受益。建 Key 另有[鉴权兑换机制](https://github.com/modelstudioai/cli/blob/69a899146aa3089bcf399953cc527ef7f6772957/packages/core/src/auth/exchange.ts)，此处不重放 ASR 上传或提交，不放宽本机重试条件。 |
+| 98 | 2.28.0 | HappyShrimp 2.0 新增 `music generate/ref/edit/task get`，支持生成、参考创作、编辑、查询及下载。 | 音乐创作不参与录音转写或本机回听，不接入生成服务。 |
+| 99 | 2.28.0 | 可自定义歌词和标题，最多三段 MP3/WAV 参考音频，支持标签及成对时间范围，单段 320 KB–25 MB、10–600 秒。 | 这些限制只用于音乐参考素材，不更改 ASR 格式、大小或时长校验。 |
+| 100 | 2.28.0 | 音乐默认等待并保存 MP3，可选 WAV，也可异步提交后在同一空间查询，链接 24 小时有效。 | 不套用到 ASR 的 `--out`、JSON 保留期限或本机播放副本。 |
+| 101 | 2.28.0 | 音乐仅支持北京空间专属域名，需中国站单独开通，默认含可听水印。 | 同为北京地域不代表端点要求相同，ASR 无需为此开通音乐服务。 |
+| 102 | 2.28.0 | ParseX 解析和抽取可经 `--file-url` 直传本地文件，需 OAuth，控制台 OSS 对象提交后不自动删除。 | 不能替代识别的临时 OSS。热词 Excel 保持内存解析，不上传到文档服务。 |
+| 103 | 2.28.0 | Wan/Happy 未开通时提供开通链接，失败任务查询仍可退出 0 并在 JSON 带 `hint`。 | 针对图像和视频。识别仍依据自身退出码、错误及原始 JSON，不套用该成功语义。 |
+| 104 | 2.28.0 | 视频帮助按型号列出分辨率档位，4K 限 Prime，Wan 2.7 限 720P/1080P，校验不变。 | 本机仅处理录音音轨，无视频分辨率参数。 |
+| 105 | 2.28.0 | 固定共享主机且模型强制要求空间域名时，提前拒绝并阻止自动建 Key。 | **核对共享鉴权**。`speech recognize` 未声明 `requiresModelWorkspace`，此拦截不强制 ASR 改用专属主机。显式地址阻止自动建 Key 的条件仍见 2.23.0。 |
+| 106 | 2.28.0 | `bailian-gen` 遇未开通错误需给链接并等待用户开通，不自行换模型或生成替代品。 | 规则针对生成 Skill。本项目固定 ASR，未开通错误不会触发 401/`InvalidApiKey` 专用恢复。 |
+| 107 | 2.28.0 | 遥测中 `--download` 路径改记为布尔意图。 | **共享遥测**。MemoFlow 使用 `--out` 并禁用遥测，继续隐藏原始录音路径和签名 URL，不把修复范围扩大到全部参数。 |
+
+## 历史批次：2.10.5 → 2.14.0
 
 核对日期：2026-11-29。本轮从当时固定2.10.5适配到官方最新正式版2.14.0，适配时MemoFlow项目版本为0.1.6；随后纳入v0.1.7发布准备。本节记录上游证据及适配决定，最终安装、全量测试与双包结果见本节验证摘要及ACCEPTANCE，文末历史结果单独保留。
 
-## 当前结论
+### 2.14.0 适配结论
 
 现有固定ASR参数、北京地域、浏览器登录及原始JSON保存契约无需改写。`speech/recognize.ts`、ASR路由和即时热词解析与2.10.5逐字相同，但其共享依赖有实际变化：2.12.0调整轮询末尾的等待，2.13.0增加退出前输出刷新，2.14.0扩展HTTP业务错误解析。直接复用这些官方实现，不增加本机轮询、输出刷新或错误兼容层。随后用户要求的单次账号鉴权恢复由MemoFlow编排既有BL命令实现，属于产品流程变更，不是BL升级强制要求或BL自带的自动重登。
 
@@ -10,7 +174,7 @@
 
 MemoFlow继续设置`DO_NOT_TRACK=1`、`NO_UPDATE_NOTIFIER=1`，并以`npm ci --ignore-scripts`安装工作目录的固定BL。上游新增安装统计与遥测归因不要求增加本机统计配置；现有禁用路径仍在。BL新增的OpenAPI `hint`不被MemoFlow的状态/错误回执透传，不能宣传为已实现的页面改善或现场网络故障修复。
 
-## 本轮固定版本与来源
+### 本轮固定版本与来源
 
 2026-11-29实际读取官方GitHub `releases/latest`、版本Release API、npm packument及`bailian-cli/latest`，并执行`git ls-remote --tags`及明确标签fetch。GitHub最新正式Release与npm `latest`均为**2.14.0**；前者发布于2026-11-27 09:19:38 UTC，npm发布于同日09:57:36.136 UTC。npm的其他命名dist-tag含预览构建，本轮不选择它们。
 
@@ -28,7 +192,7 @@ MemoFlow继续设置`DO_NOT_TRACK=1`、`NO_UPDATE_NOTIFIER=1`，并以`npm ci --
 
 2.11.0的Git标签和npm版本存在，npm发布时间为2026-11-24 07:38:12.683 UTC；但本轮按tag读取Release API返回404，官方最近100条Release列表中也没有该项。故该版以固定CHANGELOG、标签源码和npm记录补齐，不虚构Release正文。其余五份Release与目标英文CHANGELOG对应条目已逐项核对。公开API正文、中英日志、npm元数据、标签源码及消费文件blob比较保存在被忽略的`.runtime/bl-2.14.0-upstream/`；Git缓存复用上轮`.runtime/bl-2.10.5-upstream/cli`，原检出保持。
 
-## 2.10.5之后的完整变化与决定
+### 2.10.5之后的完整变化与决定
 
 | # | 版本 | 官方变化（含子项） | MemoFlow影响、复用机会与处理 |
 | --- | --- | --- | --- |
@@ -62,7 +226,7 @@ MemoFlow继续设置`DO_NOT_TRACK=1`、`NO_UPDATE_NOTIFIER=1`，并以`npm ci --
 | 28 | 2.14.0 | mcp connect及skill add默认激活所需未启用MCP，可能计费；dry-run可预览，分别用and-activate=false或with-mcp false跳过。 | **当前无调用，新增副作用边界明确。** 本轮只安装CLI包和运行ASR/本机合约，不执行连接或Skill安装命令；不把包升级当成服务开通授权。若未来采用这些能力须按具体任务选择，不能默认为无外部副作用。 |
 | 29 | 2.14.0 | mcp tools读取后续分页，返回多页完整工具清单。 | **后续MCP发现候选，当前无影响。** ASR不消费工具列表；不替换本机任务查找或转写结果解析。 |
 
-## 共享源码的额外变化与兼容边界
+### 共享源码的额外变化与兼容边界
 
 沿用上次44个消费/配置/依赖路径，比较2.10.5与2.14.0 Git blob：**20个相同、24个变化**；变化项包含四个仅改版本字符串的包元数据。清单位于`consumer-comparison.json`。源码证据与声明的Release功能分别看待，下列变化虽未都独立列为顶层发布条目，也已纳入适配判断。
 
@@ -82,7 +246,7 @@ MemoFlow继续设置`DO_NOT_TRACK=1`、`NO_UPDATE_NOTIFIER=1`，并以`npm ci --
 
 Node与依赖：[CLI package.json](https://github.com/modelstudioai/cli/blob/5ef7a89adc4437aac7c8cf122428f0148c59973b/packages/cli/package.json)及其core/commands/runtime发布包engines仍`>=18.17.0`，四份源码package.json只改版本。官方pnpm锁、workspace配置和根开发Node要求保持，MemoFlow Node24.21.0满足。本项目npm锁由包管理器从官方registry重新生成，59个entries数量不变，共6个版本变化：四个BL包2.10.5→2.14.0、bare-fs 4.8.5→4.8.7、tar-stream 3.2.2→3.3.0；没有新增包名，Undici仍6.29.1。差异证据在`.runtime/bl-2.14.0-lock-changes.json`；不能由官方pnpm锁未变推断本机锁完全相同。
 
-## 本轮实现与验证范围
+### 本轮实现与验证范围
 
 本轮最小适配为npm精确锁定CLI/core/commands/runtime 2.14.0，更新固定版本常量、当前来源链接及版本图注；不改变固定ASR模型和用户工作目录/已安装Skill。合约测试的bad port修复属于本机HTTP夹具：Fetch禁止端口可能在网络请求前拒绝，不能通过更换云端模型、代理或重传录音解决，也不能归因于本次BL升级。
 

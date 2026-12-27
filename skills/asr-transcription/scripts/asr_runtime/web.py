@@ -134,7 +134,7 @@ def create_server(runtime: Runtime, port: int = 0, *, audio: Path | None = None,
                     elif path == "/api/edit":
                         self.json(200, session.edit(payload.get("validation_id")))
                     elif path == "/api/confirm":
-                        self.json(200, session.confirm())
+                        self.json(200, session.confirm(payload.get("validation_id")))
                     elif path == "/api/cancel":
                         self.json(200, session.cancel())
                     elif path == "/api/api-key":
@@ -186,6 +186,8 @@ def serve(runtime: Runtime, *, port: int = 0, open_browser: bool = True, audio: 
             except (OSError, webbrowser.Error):
                 browser_request = "failed"
         print(json.dumps({"event": "listening", "session_id": server.session.session_id,
+                          "audio_selected": server.session.selected_audio is not None,
+                          "initial_review_enabled": server.session.initial_review_enabled,
                           "expires_at": server.session.expires_at, "url": url, "pid": os.getpid(),
                           "browser_request": browser_request, "cleanup": server.recovery}, ensure_ascii=True), flush=True)
         server.serve_forever()
@@ -195,8 +197,15 @@ def serve(runtime: Runtime, *, port: int = 0, open_browser: bool = True, audio: 
         server.server_close()
 
 
-def control_session(runtime: Runtime, session_id: str, action: Literal["confirm", "cancel"]) -> Mapping[str, object]:
-    """按明确编辑会话编号请求交接或取消，并恢复已经持久保存的回执。"""
+def control_session(runtime: Runtime, identifier: str, action: Literal["confirm", "cancel"]) -> Mapping[str, object]:
+    """按预览确认码交接或按会话编号取消，响应丢失时读取同一次操作的回执。"""
+    session_id = identifier
+    body = {}
+    if action == "confirm":
+        session_id, _, validation_id = identifier.partition(".")
+        if not validation_id:
+            raise SetupError("请从当前预览页复制完整确认消息，包含预览确认码。")
+        body = {"validation_id": validation_id}
     terminal = read_terminal(runtime, session_id)
     if terminal is None:
         connection = None
@@ -204,7 +213,7 @@ def control_session(runtime: Runtime, session_id: str, action: Literal["confirm"
             connection_info = read_connection(runtime, session_id)
             origin = f"http://127.0.0.1:{connection_info['port']}"
             connection = http.client.HTTPConnection("127.0.0.1", connection_info["port"], timeout=15)
-            connection.request("POST", f"/api/{action}", body=b"{}", headers={
+            connection.request("POST", f"/api/{action}", body=json.dumps(body), headers={
                 "Origin": origin, "Content-Type": "application/json", "X-ASR-Token": connection_info["token"],
             })
             response = connection.getresponse()
@@ -231,5 +240,7 @@ def control_session(runtime: Runtime, session_id: str, action: Literal["confirm"
     if action == "cancel":
         return terminal
     if terminal["receipt"] is not None:
+        if terminal["receipt"].get("validation_id") != validation_id:
+            raise SetupError("确认码与已交接的预览不一致，请核对本次确认消息。")
         return terminal["receipt"]
     raise SetupError("此编辑会话已取消，请重新打开配置页。")

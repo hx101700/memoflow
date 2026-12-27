@@ -1,8 +1,8 @@
 {
   "name": "asr-transcription-bailian-runtime",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "dependencies": {
-    "bailian-cli": "2.14.0"
+    "bailian-cli": "2.28.0"
   }
 }

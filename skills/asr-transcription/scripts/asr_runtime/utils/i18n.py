@@ -8,6 +8,22 @@ from ..models import LocalizedText
 
 _LANGUAGE: ContextVar[str] = ContextVar("ui_language", default="zh-CN")
 _ENGLISH: dict[str, str] = {
+    "无法使用此文件夹，请选择有写入权限的其他位置。": "Choose another folder where you can save files.",
+    "本次导出已中断，校对内容已保留。": "Export was interrupted. Your edits are saved.",
+    "导出程序发生异常，请联系开发者检查。": "The document could not be generated. Please contact support.",
+    "本次导出已中断，已生成文件和原始数据保留；未自动重试。": "Export was interrupted. Completed files and source data are preserved.",
+    "文件保存失败，请检查目录权限、磁盘空间及文件占用；未自动重试。": "Close the file if it is open, then check folder permissions and free disk space.",
+    "Excel单元格最多保存32767个字符，本次未截断内容。请查看JSON或其他格式的校对稿。": "An Excel cell holds at most 32,767 characters. Shorten the entry or use another format.",
+    "转写段落超过Excel工作表行数上限，本次未截断内容。": "The transcript exceeds the Excel worksheet row limit. Use another format.",
+    "Excel写入失败，请检查保存位置和文件占用；未自动重试。": "Close the Excel file and check the output folder.",
+    "Excel回读的段落数或元信息不一致，未报告完成。": "The paragraph count or metadata changed when the workbook was reopened.",
+    "Excel回读的正文、时间或标签不一致，未报告完成。": "The text, timestamps or labels changed when the workbook was reopened.",
+    "Excel无法重新打开核验，未报告完成。": "The workbook could not be reopened for verification.",
+    "Word回读的正文、时间或标签不一致，未报告完成。": "The text, timestamps or labels changed when the document was reopened.",
+    "Word写入或回读失败，请检查保存位置和文件占用；未自动重试。": "Close the Word document and check the output folder.",
+    "Markdown写入失败，请检查保存位置和文件占用；未自动重试。": "Close the Markdown file and check the output folder.",
+    "Excel无法保存结果中的控制字符；原始JSON及其他格式不受影响。": "Remove unsupported control characters or use Markdown.",
+    "Word无法保存结果中的控制字符；原始JSON及其他格式不受影响。": "Remove unsupported control characters or use Markdown.",
     "请选择有效的人工回听校验设置。": "Choose a valid audio review setting.",
     "Skill发行清单无法读取，请重新安装Skill。": "The Skill release manifest could not be read. Reinstall the Skill.",
     "选择请求无效。": "The selection request is invalid.",

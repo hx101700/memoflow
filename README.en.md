@@ -82,11 +82,9 @@ Before using the transcription Skill, Codex checks for the latest release, with 
    Check for updates to the asr-transcription Skill and update it if needed.
    ```
 
-If an update fails, the tool keeps or restores the current installation and removes temporary files from that attempt. Workspace credentials, environments, jobs, and transcripts are preserved.
+Updates preserve your workspace credentials, jobs, and results. When upgrading the Model Studio CLI, MemoFlow installs and verifies the new version before replacing a complete older installation it recognizes. If the tool reports that repairs are needed, follow the [troubleshooting guide](https://github.com/hx101700/memoflow/blob/master/skills/asr-transcription/references/errors.md).
 
-After a successful update, Codex briefly summarizes the changes from that version’s release notes, then continues your original task.
-After a successful upgrade, obsolete dependency downloads are removed while reusable caches for the current versions are retained.
-You can also update an earlier version manually: send the new ZIP to Codex together with the complete request in the [Install section](#install).
+After a successful update, Codex summarizes the changes and continues your original task. The tool removes obsolete dependency downloads and keeps reusable caches for the current versions. To update manually, send the new ZIP to Codex with the [installation request](#install).
 
 ## Use
 
@@ -96,9 +94,11 @@ After installation, tell Codex:
   Please transcribe this recording.
   ```
 
-Codex opens the local configuration page. Choose the recording and recognition settings, open the preview, choose “Copy for Codex”, and send the confirmation message back to the conversation.
+Codex opens the local configuration page. Choose the recording and recognition settings, then select “Confirm and preview”. Check the preview, select “Copy for Codex”, and send the full message back to the original conversation. The confirmation code applies only to that preview. If you go back to edit, copy the new message.
 
-With account login, if the service explicitly rejects the model Key with HTTP 401 and `InvalidApiKey`, MemoFlow opens official authorization automatically. Complete it in the browser and the same job retries transcription once, without repeating the form or confirmation. Other errors follow their reported handling; a Key entered in the page is not replaced automatically.
+If the official authorization page opens when you sign in with your Model Studio account, complete authorization in the browser. The same task continues without a follow-up message. The CLI reuses the model API key saved in your working folder. If there is no key, the CLI creates and saves a standard API key after you confirm transcription. You can also select **Use API Key** and enter your own Beijing region key.
+
+If the first recognition attempt in account mode returns `401 InvalidApiKey`, MemoFlow opens the official authorization page. Once you authorize access, it submits the same job one more time. You manage any key you enter on the page yourself.
 
 If you ask Codex for transcript review before it opens the page, the option is preselected.
 
@@ -111,30 +111,30 @@ I'd like to listen to the recording and review the transcript.
 <details>
 <summary>Transcription configuration (illustration)</summary>
 
-![The full MemoFlow configuration page: recording, transcription settings, hotwords, context, save locations, and authentication](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-page.png)
+![The full MemoFlow configuration page: recording, transcription settings, hotwords, context, save locations, and authentication](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-page.en.png)
 
 </details>
 
 <details>
 <summary>Review and confirm (illustration)</summary>
 
-![Reviewing the recording and settings before copying the confirmation message to Codex](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-preview.png)
+![Reviewing the recording and settings before copying the confirmation message to Codex](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-preview.en.png)
 
 </details>
 
 <details>
 <summary>After handing the task to Codex (illustration)</summary>
 
-![The handoff page shows the transcription task ID and save locations](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-handoff.png)
+![The handoff page shows the transcription task ID and save locations](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-handoff.en.png)
 
 </details>
 
 <details>
 <summary>Listen and review (illustration)</summary>
 
-![MemoFlow transcript review: replay sentences, edit text, distinguish edits from the playback position, and export reviewed documents](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-review.png)
+![MemoFlow transcript review: replay sentences, edit text, distinguish edits from the playback position, and export reviewed documents](https://raw.githubusercontent.com/hx101700/memoflow/master/assets/screenshots/transcription-review.en.png)
 
-Green marks edited text; blue marks the sentence being reviewed. Changes are saved automatically. Reset a sentence or jump to the next change, then export reviewed Word, Excel, and Markdown files.
+During playback the current sentence is highlighted in blue and its speaker appears in bold. Edited sentences are highlighted in green. Changes are saved automatically. You can reset a sentence or jump to the next change. After review, choose where to export your Word, Excel, and Markdown files. If a format fails, the page shows which format failed and why.
 
 </details>
 

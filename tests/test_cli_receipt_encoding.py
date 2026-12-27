@@ -39,6 +39,7 @@ class CliReceiptEncodingTests(RuntimeTestCase):
             "document_directory": "default",
         })
         self.session.preview_ready(preview["validation_id"])
+        self.code = self.session.session_id + "." + preview["validation_id"]
         self.thread = threading.Thread(target=self.run_server, daemon=True)
         self.thread.start()
 
@@ -56,10 +57,20 @@ class CliReceiptEncodingTests(RuntimeTestCase):
         self.assertFalse(self.thread.is_alive())
         super().tearDown()
 
+    def test_update_reply_is_readable_through_cp936(self) -> None:
+        """验证更新命令的中文回执经 Windows 传统代码页管道仍可解析。"""
+        script = self.temporary_root / "更新工具.py"
+        script.write_bytes((SKILL_ROOT / "scripts/update.py").read_bytes())
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script)],
+                                capture_output=True, check=True, timeout=20)
+        reply = json.loads(result.stdout.decode("cp936"))
+        self.assertEqual(reply["status"], "unmanaged")
+        self.assertIn("发行清单", reply["message"])
+
     def test_confirm_receipt_survives_cp936_and_preserves_one_unstarted_job(self) -> None:
         """验证UTF-8子进程回执经CP936读取后仍与持久记录相同。"""
         command = [sys.executable, "-B", "-X", "utf8", str(SKILL_ROOT / "scripts/asr.py"),
-                   "--workspace", str(self.runtime.workspace), "confirm", "--session", self.session.session_id]
+                   "--workspace", str(self.runtime.workspace), "confirm", "--code", self.code]
         receipts = []
         for _ in range(2):
             result = subprocess.run(command, capture_output=True, shell=False, timeout=15,
@@ -81,10 +92,11 @@ class CliReceiptEncodingTests(RuntimeTestCase):
     def test_powershell_cp936_parses_original_receipt_paths(self) -> None:
         """验证PowerShell本机命令管道按CP936读取时仍还原三个输出路径。"""
         script = self.temporary_root / "read-receipt.ps1"
-        script.write_text('''param($PythonPath, $ScriptPath, $WorkspaceDir, $SessionId)
+        script.write_text('''param($PythonPath, $ScriptPath, $WorkspaceDir, $Code)
+$SessionId = $Code.Split(".")[0]
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
-$raw = & $PythonPath -B -X utf8 $ScriptPath --workspace $WorkspaceDir confirm --session $SessionId
+$raw = & $PythonPath -B -X utf8 $ScriptPath --workspace $WorkspaceDir confirm --code $Code
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $actual = $raw | ConvertFrom-Json
 $receiptPath = Join-Path $WorkspaceDir ".asr-transcription/.state/sessions/$SessionId/receipt.json"
@@ -97,7 +109,7 @@ foreach ($field in @('config_path', 'json_directory', 'document_directory')) {
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         result = subprocess.run(
             [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
-             sys.executable, str(SKILL_ROOT / "scripts/asr.py"), str(self.runtime.workspace), self.session.session_id],
+             sys.executable, str(SKILL_ROOT / "scripts/asr.py"), str(self.runtime.workspace), self.code],
             capture_output=True, shell=False, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -10,13 +10,13 @@ participant Q as inputs／rules模块
 participant F as session_files／job_files
 C->>H: serve，可带本次音频路径；保留原进程<br/>开页前明确要求回听时加--review
 H->>G: recover_workspace(runtime)
-G-->>H: 按PID与截止时间回收确定归属的暂存；返回数量及警告
+G-->>H: 按PID与截止时间回收确定归属的本机暂存<br/>开页不逐份读取任务配置或访问外部成品目录
 H->>S: Session(runtime, audio, review_enabled)<br/>创建session_id与两小时期限，保留回听初值
 opt 本次提供音频路径
     S->>S: _register_audio()登记原路径、大小及audio_id<br/>读取失败保存双语audio_error，仍可填写
 end
 H->>F: write_connection(port, token, pid, deadline)
-H-->>C: listening：session_id、url、expires_at、cleanup
+H-->>C: listening含session_id、url、expires_at、cleanup<br/>audio_selected与initial_review_enabled仅表示初值
 C->>W: 使用no-browser时请求打开URL一次
 W->>H: 首页建立Cookie；GET /api/session与/api/events
 H->>S: description()
@@ -58,7 +58,7 @@ loop 填写、检查与返回修改
     W->>H: POST /api/validate
     H->>S: validate(payload)
     S->>Q: 增强内容规则、媒体探测与SHA
-    S->>S: output_directory()校验输出位置
+    S->>S: output_directory()校验JSON保存位置<br/>开启回听时，文档路径仅作目录选择起点
     alt 输入有问题
         H-->>W: 双语字段／单元格诊断；恢复填写
     else 检查通过
@@ -70,9 +70,15 @@ loop 填写、检查与返回修改
         alt 用户返回修改
             W->>H: POST /api/edit(validation_id)
             H->>S: edit(validation_id)，作废旧预览
-            H-->>W: 返回输入快照，恢复填写
+            alt 正常收到回执
+                H-->>W: 返回输入快照，恢复填写
+            else 未取得回执
+                W->>H: GET /api/session核对状态和录音
+                H-->>W: 当前会话、阶段、预览、录音与终态
+                W->>W: 同一会话与录音已回到编辑且无预览时沿用输入<br/>已结束时显示终态，其他情况保留错误
+            end
         else 保留预览
-            Note over U,S: 等待用户将当前会话编号交给Codex
+            Note over U,S: 等待用户发送本版预览的确认消息
         end
     end
 end
@@ -101,12 +107,16 @@ alt 交接前取消或到期
             else 仍无结果
                 H->>G: cancel_stopped_session(runtime, session_id)
                 G->>F: 读取现有连接记录
-                G->>G: 有连接时核实所属PID
+                break 没有连接记录
+                    G-->>H: not_found，不写取消记录
+                    H-->>C: 核对原工作目录和会话编号
+                end
+                G->>G: 核实连接记录中的PID
                 break 服务存活、PID未知或记录不可读
                     G-->>H: 未收尾或读取错误
                     H-->>C: 保留错误与文件
                 end
-                Note over G,F: 仅缺连接或PID已确认退出时继续
+                Note over G,F: 仅在原进程已确认退出后继续
                 G->>F: 再读终态，保留退出前已完成的交接
                 alt 已有终态
                     G-->>H: 原结果
@@ -128,15 +138,18 @@ alt 交接前取消或到期
         W-->>U: 编辑已结束，可关闭页面
     end
 else 用户确认有效预览
-    U->>W: 核对后点击“复制给Codex”
-    W-->>U: 明确开始请求与session_id
-    U->>C: 发送确认消息
-    C->>H: confirm --session 当前用户消息中的编号
-    H->>F: read_terminal；无结果时read_connection
-    H->>H: control_session发送受保护POST /api/confirm
-    H->>S: confirm()
+    U->>W: 核对后复制确认消息
+    W-->>U: 上传授权与确认码session_id.validation_id
+    U->>C: 发送完整确认消息
+    C->>H: confirm --code 本次消息中的确认码
+    H->>F: 按session_id读取终态，无结果时读取连接
+    break 已有终态
+        H-->>C: 仅同版交接回执可恢复原job_id<br/>版本不符或已取消时停止
+    end
+    H->>H: 受保护POST /api/confirm携带validation_id
+    H->>S: confirm(validation_id)
     critical Session状态锁
-        S->>S: 核对期限、预览、音频size/mtime及实际命令长度
+        S->>S: 核对期限、预览就绪和validation_id<br/>再核对音频size/mtime及实际命令长度
         break 交接检查失败
             H-->>C: 返回错误，不创建任务
             Note over C,W: 原录音变化或命令超长时保留preview<br/>经既有“返回修改”退出，再重新预览
@@ -147,7 +160,7 @@ else 用户确认有效预览
     end
     par 原确认HTTP请求
         S-->>H: 同一任务回执
-        H-->>C: job_id、认证方式与保存位置
+        H-->>C: job_id、预览版本、认证方式、回听开关与保存位置
     and 独立SSE请求
         H->>S: terminal_result()
         H-->>W: SSE ended：handed_off及任务回执
@@ -166,4 +179,4 @@ opt 用户取消或转去更新
     Note over C,F: 清理警告按主结果处理；只取消保持空闲<br/>更新进入图09；新转写新建会话；已交接任务保持
 end
 Note over C,S: web包含CLI控制与HTTP分派；HTTP回执与SSE无固定先后<br/>成功交接进入图04／05，后续登录与任务不受编辑期限影响
-Note over C,G: confirm只恢复原交接结果，不调用cancel_stopped_session
+Note over C,G: confirm响应丢失时重读终态并核对同一预览版本<br/>不重发交接，也不调用cancel_stopped_session

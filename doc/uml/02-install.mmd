@@ -54,12 +54,20 @@ B->>B: check_python()核对当前解释器
 B->>M: check_node(runtime)执行私有Node
 B->>S: 读取并核对Python及BL依赖锁
 B->>F: 检查现有BL安装与目标目录
+opt 已装版本与目标不同
+    B->>I: is_managed_bl_upgrade(runtime, installed)
+    I->>F: 核对旧版目录归属、清单与锁定版本
+    I-->>B: 仅允许可识别的受管旧版升级
+end
 break 条件、依赖锁或已有目录冲突
     B-->>E: SetupError
     E-->>C: 停止并报告，保留原环境
 end
-opt 已有匹配BL
-    B->>M: verify_bl_installation()执行BL --version
+opt 已有匹配版本或可升级的受管旧版
+    B->>M: verify_bl_installation()核对原BL --version
+    break 原入口缺失或启动版本不符
+        B-->>C: 停止并保留现有安装
+    end
 end
 B->>R: prepare()
 R->>F: 创建私有运行目录及空npm配置
@@ -82,9 +90,11 @@ opt Python依赖与锁不符
     Note over B,M: 每阶段每源最多一次下载；pip处理有限恢复<br/>下载最终失败或本机安装失败即停止，不进入BL安装
     B->>M: 再次核对依赖实际加载与版本
 end
-opt BL尚未安装
+opt BL尚未安装或需要升级
+    B->>I: bl_install_directory()选择安装目录
+    I-->>B: 首次用.tools/bailian，升级用同级临时目录
     B->>S: 读取BL的package.json与package-lock.json
-    B->>F: 复制到私有.tools/bailian
+    B->>F: 将两份清单复制到选定的安装目录
     B->>I: rank_npm_registries()
     I-->>B: npm官方源与npmmirror的采样顺序
     loop 按顺序每源最多一次，成功即结束
@@ -97,7 +107,22 @@ opt BL尚未安装
         end
         Note over B,M: 仅已识别的下载／来源错误允许换源
     end
-    B->>M: verify_bl_installation()
+    B->>M: verify_bl_installation()核对新版入口与版本
+    break 新版验证失败
+        B-->>C: 停止，升级时保留原安装
+    end
+    opt 本次为升级
+        I->>F: 复核旧目录身份，原安装改名备份
+        break 目录更换、占用或无法改名
+            I-->>C: 暂停切换并说明原因
+        end
+        I->>F: 将已验证的新目录改名为.tools/bailian
+        break 切换失败
+            I->>F: 尝试还原原目录，恢复失败时保留备份
+            I-->>C: 停止并报告错误
+        end
+        I->>F: 清理旧版备份，失败时提示保留位置
+    end
 end
 opt 私有.env不存在
     B->>S: 读取env.example

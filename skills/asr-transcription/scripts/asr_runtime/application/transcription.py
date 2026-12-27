@@ -1,13 +1,16 @@
 """编排已确认转写任务的 BL 调用和本机校对稿导出。"""
 
 import os
-import sys
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import MODEL
 from ..models import AudioInfo, AudioRecord, ExecutionReport, JobConfig, Transcript
-from ..utils.bailian import BailianFailure, PreparedCommand, login_console, prepare_command, recognition_arguments, run_recognition
+from ..utils.bailian import (
+    BailianFailure, PreparedCommand, ensure_console_endpoint, login_console, prepare_command,
+    recognition_arguments, run_recognition,
+)
 from ..utils.environment import Runtime, SetupError
 from ..utils.files import FileError, file_fingerprint
 from ..utils.job_files import (
@@ -40,8 +43,9 @@ def job_status(runtime: Runtime, job_id: str) -> ExecutionReport:
     root = job_directory(runtime, job_id)
     report = read_execution(root)
     if report is None:
-        read_config(runtime, job_id)
+        config = read_config(runtime, job_id)
         return {"job_id": job_id, "status": "CONFIGURED", "execution_authorized": True,
+                "auth_mode": config["auth_mode"], "review_enabled": config.get("review_enabled", False),
                 "message": "转写任务已确认，等待开始执行。"}
     if report["status"] == "OUTCOME_UNKNOWN":
         return report
@@ -67,7 +71,9 @@ def list_jobs(runtime: Runtime, query: str = "") -> dict[str, object]:
     if not directory.exists():
         return {"jobs": jobs, "issues": issues}
     search = query.strip().casefold()
-    for entry in sorted(directory.iterdir()):
+    exact = re.fullmatch(r"[0-9a-f]{32}", search) and (directory / search).is_dir()
+    entries = [directory / search] if exact else sorted(directory.iterdir())
+    for entry in entries:
         try:
             if not entry.is_dir():
                 continue
@@ -146,6 +152,8 @@ def prepare_input(runtime: Runtime, config: JobConfig, execution: Path) -> tuple
     if context is not None:
         private.append(context)
     command = prepare_command(runtime, arguments, config["auth_mode"])
+    if config["auth_mode"] == "console":
+        ensure_console_endpoint(runtime)
     # 先拒绝不可启动的参数；通过后才做可能耗时的本地声道合并。
     if audio_record["requires_mono"]:
         converted = convert_to_mono(source, prepared, AudioInfo(**audio_record["metadata"]))
@@ -168,7 +176,7 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
     except FileExistsError:
         return job_status(runtime, job_id)
     report: ExecutionReport = {"job_id": job_id, "status": "PREPARING", "execution_authorized": True,
-              "review_enabled": config.get("review_enabled", False),
+              "auth_mode": config["auth_mode"], "review_enabled": config.get("review_enabled", False),
               "authorization_source": "session_handoff", "cloud_outcome": "not_started",
               "started_at": datetime.now(timezone.utc).isoformat(),
               "executor_pid": os.getpid()}
@@ -177,7 +185,6 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
         return report
     phase = "prepare_input"
     try:
-        runtime.prepare()
         command, private, destination = prepare_input(runtime, config, execution)
         report["json_path"] = str(destination)
         # 先记录保守的RUNNING，防止进程启动后崩溃却留下“尚未上传”的记录。
@@ -199,9 +206,9 @@ def transcribe(runtime: Runtime, job_id: str) -> ExecutionReport:
                 report.update({"status": "STOPPED", "message": "首次鉴权错误未能保存，已停止；未清除凭据、未发起登录，也未再次转写。"})
                 return report
             phase = "restore_console_auth"
-            restored = login_console(runtime, reset_model_key=True, progress_stream=sys.stderr)
+            restored = login_console(runtime, mode="resume")
             if restored.get("configured") is not True:
-                raise SetupError("官方登录结束后仍无模型API Key，已停止；首次鉴权错误已保留，未再次转写。")
+                raise SetupError("授权后仍未取得可用于北京转写的凭据，已停止本次转写。")
             phase = "retry_input"
             if not config["audio"]["requires_mono"]:
                 _check_input(config["audio"])

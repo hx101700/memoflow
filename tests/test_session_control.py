@@ -26,6 +26,7 @@ class SessionControlTests(WebFixture):
         with patch("asr_runtime.web.Session", return_value=session):
             self.server = create_server(self.runtime)
         self.session = session
+        self.code = session.session_id + ".before-preview"
         self.payload = self.payload_for(session)
         self.thread = threading.Thread(target=self.run_server, daemon=True)
         self.thread.start()
@@ -48,6 +49,7 @@ class SessionControlTests(WebFixture):
         """模拟网页完成校验和预览展示登记。"""
         preview = self.session.validate(self.payload)
         self.session.preview_ready(preview["validation_id"])
+        self.code = self.session.session_id + "." + preview["validation_id"]
         return preview
 
     def event_stream(self):
@@ -72,19 +74,42 @@ class SessionControlTests(WebFixture):
     def test_confirm_requires_ready_preview_and_uses_explicit_session(self):
         """验证填写中和未展示预览均无法创建任务。"""
         with self.assertRaisesRegex(SetupError, "进入预览页"):
-            control_session(self.runtime, self.session.session_id, "confirm")
+            control_session(self.runtime, self.code, "confirm")
         self.session.validate(self.payload)
         with self.assertRaisesRegex(SetupError, "进入预览页"):
-            control_session(self.runtime, self.session.session_id, "confirm")
+            control_session(self.runtime, self.code, "confirm")
         with self.assertRaises(SetupError):
             control_session(self.runtime, "b" * 32, "confirm")
         self.assertFalse(self.runtime.path(".state/jobs").exists())
+
+    def test_only_current_confirmation_can_create_or_recover_the_job(self):
+        """验证换预览前的确认消息既不能发布新任务，也不能取回另一版的交接结果。"""
+        old = self.ready()
+        stale_code = self.code
+        self.session.edit(old["validation_id"])
+        self.payload["review_enabled"] = True
+        self.ready()
+        for code in (self.session.session_id, stale_code):
+            with self.assertRaises(SetupError):
+                control_session(self.runtime, code, "confirm")
+        self.assertFalse(self.runtime.path(".state/jobs").exists())
+        receipt = control_session(self.runtime, self.code, "confirm")
+        self.assertTrue(receipt["review_enabled"])
+        with self.assertRaisesRegex(SetupError, "确认码"):
+            control_session(self.runtime, stale_code, "confirm")
+        self.assertEqual(control_session(self.runtime, self.code, "confirm"), receipt)
+
+    def test_unknown_session_cannot_create_a_cancellation(self):
+        """验证错误工作目录或未知编号不会生成取消文件。"""
+        other = "f" * 32
+        self.assertEqual(control_session(self.runtime, other, "cancel")["state"], "not_found")
+        self.assertFalse(session_directory(self.runtime, other).exists())
 
     def test_confirm_notifies_page_stops_service_and_preserves_one_job(self):
         """验证交接通知、服务退出、输入保留及重复确认的同一回执。"""
         self.ready()
         stream = self.event_stream()
-        receipt = control_session(self.runtime, self.session.session_id, "confirm")
+        receipt = control_session(self.runtime, self.code, "confirm")
         terminal = self.terminal_event(stream)
         self.assertEqual(terminal, {"state": "handed_off", "receipt": receipt})
         self.thread.join(timeout=5)
@@ -93,7 +118,7 @@ class SessionControlTests(WebFixture):
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertTrue(config["execution_authorized"])
         self.assertTrue(Path(config["audio"]["path"]).is_file())
-        self.assertEqual(control_session(self.runtime, self.session.session_id, "confirm"), receipt)
+        self.assertEqual(control_session(self.runtime, self.code, "confirm"), receipt)
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
         self.now[0] += 10_000
         self.assertEqual(self.session.expire()["state"], "handed_off")
@@ -144,39 +169,39 @@ class SessionControlTests(WebFixture):
         self.thread.join(timeout=5)
         with patch("asr_runtime.web.http.client.HTTPConnection") as connect:
             with self.assertRaisesRegex(SetupError, "已取消"):
-                control_session(self.runtime, self.session.session_id, "confirm")
+                control_session(self.runtime, self.code, "confirm")
         connect.assert_not_called()
         self.assertFalse(self.runtime.path(".state/jobs").exists())
 
     def test_cancel_after_handoff_reports_original_job(self):
         """验证已交接会话返回原任务，取消命令不会伪报撤回成功。"""
         self.ready()
-        receipt = control_session(self.runtime, self.session.session_id, "confirm")
+        receipt = control_session(self.runtime, self.code, "confirm")
         self.thread.join(timeout=5)
         self.assertEqual(control_session(self.runtime, self.session.session_id, "cancel"),
                          {"state": "handed_off", "receipt": receipt})
         self.assertFalse((session_directory(self.runtime, self.session.session_id) / "cancelled.json").exists())
 
     def test_cancel_finishes_an_already_closed_editor(self):
-        """验证旧服务正常退出后，取消可收尾并供后续更新使用。"""
+        """验证正常退出后不为缺失的会话伪造取消回执。"""
         self.server.shutdown()
         self.thread.join(timeout=5)
         with self.assertRaises(SetupError):
-            control_session(self.runtime, self.session.session_id, "confirm")
+            control_session(self.runtime, self.code, "confirm")
         result = control_session(self.runtime, self.session.session_id, "cancel")
-        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(result["state"], "not_found")
         self.assertIsNone(result["receipt"])
-        self.assertEqual(control_session(self.runtime, self.session.session_id, "cancel")["state"], "cancelled")
+        self.assertEqual(control_session(self.runtime, self.session.session_id, "cancel")["state"], "not_found")
         self.assertTrue(self.audio.exists())
         self.assertFalse(self.runtime.path(".state/jobs").exists())
 
     def test_cancel_after_expiry_can_continue_to_a_new_page(self):
-        """验证到期退出后的编辑会话可取消收尾，随后正常建立新页面。"""
+        """验证到期退出后可建立新页面。"""
         self.now[0] += 7200
         self.server.expire_session()
         self.thread.join(timeout=5)
         result = control_session(self.runtime, self.session.session_id, "cancel")
-        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(result["state"], "not_found")
         next_server = create_server(self.runtime, review_enabled=True)
         try:
             self.assertNotEqual(next_server.session.session_id, self.session.session_id)
@@ -238,8 +263,8 @@ class SessionControlTests(WebFixture):
         self.ready()
         with patch("asr_runtime.web.http.client.HTTPConnection.getresponse", side_effect=http.client.RemoteDisconnected), \
              patch("asr_runtime.web.http.client.HTTPConnection.request") as request:
-            request.side_effect = lambda *args, **kwargs: self.session.confirm()
-            result = control_session(self.runtime, self.session.session_id, "confirm")
+            request.side_effect = lambda *args, **kwargs: self.session.confirm(self.code.split(".")[1])
+            result = control_session(self.runtime, self.code, "confirm")
         self.assertEqual(result, read_receipt(self.runtime, self.session.session_id))
         self.assertEqual(request.call_count, 1)
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
@@ -250,7 +275,7 @@ class SessionControlTests(WebFixture):
         stream = self.event_stream()
         with patch("asr_runtime.application.session.write_receipt", side_effect=OSError("synthetic write failure")):
             with self.assertRaisesRegex(SetupError, "本地文件操作未完成"):
-                control_session(self.runtime, self.session.session_id, "confirm")
+                control_session(self.runtime, self.code, "confirm")
         self.assertIsNone(read_receipt(self.runtime, self.session.session_id))
         self.server.shutdown()
         self.assertEqual(self.terminal_event(stream), {"state": "cancelled", "receipt": None})
@@ -265,7 +290,7 @@ class SessionControlTests(WebFixture):
         for _ in range(2):
             output = io.StringIO()
             with redirect_stdout(output):
-                status = main(["--workspace", str(self.runtime.workspace), "confirm", "--session", self.session.session_id])
+                status = main(["--workspace", str(self.runtime.workspace), "confirm", "--code", self.code])
             self.assertEqual(status, 0)
             outputs.append(json.loads(output.getvalue()))
         self.assertEqual(outputs[0], outputs[1])

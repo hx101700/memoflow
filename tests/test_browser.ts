@@ -18,10 +18,10 @@ function summaryValue(summary: Locator, label: string): Locator {
     .locator(".el-descriptions__content");
 }
 
-// 调用实际代码入口，将复制的编辑会话编号交接为任务并解析回执。
-function confirmSession(workspace: string, sessionId: string): Promise<Record<string, unknown>> {
+// 调用实际代码入口，将复制的确认码交接为任务并解析回执。
+function confirmSession(workspace: string, code: string): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    const command = spawn(python, ["-B", "-X", "utf8", entry, "--workspace", workspace, "confirm", "--session", sessionId],
+    const command = spawn(python, ["-B", "-X", "utf8", entry, "--workspace", workspace, "confirm", "--code", code],
       { cwd: repository, windowsHide: true });
     let output = "", errors = "";
     command.stdout.on("data", value => { output += String(value); });
@@ -38,7 +38,7 @@ function confirmSession(workspace: string, sessionId: string): Promise<Record<st
   });
 }
 
-// 核对提示与输入卡片使用相同的水平位置和宽度。
+// 核对页首说明和工作区的左右边界。
 async function assertMatchingHorizontalBounds(first: Locator, second: Locator): Promise<void> {
   await Promise.all([first, second].map(locator => locator.evaluate(element =>
     Promise.all(element.getAnimations().map(animation => animation.finished)))));
@@ -62,9 +62,22 @@ async function assertHotwordHeader(table: Locator): Promise<void> {
   for (const index of [0, 1, 2]) assert.equal(await headers.nth(index).evaluate(element => getComputedStyle(element).textAlign), "center");
 }
 
+// Element Plus 将悬停底色应用到单元格，行本身的背景保持不变。
+async function assertHotwordHover(table: Locator): Promise<void> {
+  const row = table.locator("tbody tr:not(.hotword-error-row)").last();
+  const cell = row.locator("td").first();
+  await cell.hover();
+  const hover = await cell.evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(element).backgroundColor;
+  });
+  assert.notEqual(hover, await row.evaluate(element => getComputedStyle(element).backgroundColor));
+  assert.notEqual(hover, await table.locator("th").first().evaluate(element => getComputedStyle(element).backgroundColor));
+}
+
 // 在独立页面中核对终态、加载失败和填写中断连的双语主题展示。
 async function assertSessionViews(browser: Browser, url: string, description: SessionDescription): Promise<void> {
-  const receipt: Receipt = { session_id: description.session_id, job_id: "visual-check-job", config_path: "D:/example/config.json",
+  const receipt: Receipt = { validation_id: "visual-preview", review_enabled: false, session_id: description.session_id, job_id: "visual-check-job", config_path: "D:/example/config.json",
     json_directory: "D:/example/json", document_directory: "D:/example/documents", auth_mode: "console", execution_started: false };
   for (const language of ["zh-CN", "en"] as const) {
     for (const theme of ["light", "dark"] as const) {
@@ -218,7 +231,7 @@ async function startFixture(t: TestContext, audioName?: string, reviewEnabled = 
 }
 
 // 验证表格修改、语言切换、两步编辑和代码交接的真实浏览器链路。
-test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_000 }, async t => {
+test("Edge页面按预览确认码交接一个任务", { timeout: 120_000 }, async t => {
   const { root, connection, exited, diagnostics } = await startFixture(t);
   assert.equal(new URL(connection.url).hash, "");
   const origin = new URL(connection.url).origin;
@@ -241,8 +254,12 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(sessionDescription.skill_version, null);
     assert.equal(await page.locator(".skill-version").innerText(), "开发版");
     await assertSessionViews(browser, connection.url, sessionDescription);
-    await assertMatchingHorizontalBounds(page.locator(".intro-note"), page.locator("#audio_id"));
-    assert.equal(await page.locator(".region").count(), 0);
+    assert.equal(await page.locator(".intro-note").count(), 0);
+    await assertMatchingHorizontalBounds(page.locator(".intro"), page.locator(".workspace"));
+    assert.equal(await page.locator('.steps [aria-current="step"]').innerText(), "填写");
+    const firstCard = (await page.locator("#audio_id").boundingBox())!;
+    assert.ok(Math.abs(firstCard.y - initialSummary.y) < 2, "当前设置与首张录音卡片对齐");
+    assert.ok(firstCard.y + firstCard.height < (await page.locator(".action-bar").boundingBox())!.y);
     const lightPage = await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
     const lightCard = await page.locator("#audio_id").evaluate(element => getComputedStyle(element).backgroundColor);
     assert.notEqual(lightPage, lightCard);
@@ -267,7 +284,12 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(await page.locator("#audio_id").evaluate(element => element.contains(document.activeElement)), true);
     assert.equal(await page.locator("#error-panel").count(), 0);
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertMatchingHorizontalBounds(page.locator(".intro-note"), page.locator("#audio_id"));
+    await assertMatchingHorizontalBounds(page.locator(".intro"), page.locator("#audio_id"));
+    const title = (await page.locator("#page-title").boundingBox())!;
+    const steps = (await page.locator(".steps").boundingBox())!;
+    assert.ok(title.x + title.width + 24 <= steps.x && steps.y < title.y + title.height);
+    assert.ok(await page.locator("#page-title").evaluate(element =>
+      element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis" && element.getAttribute("title") === element.textContent));
     assert.equal(await summary.isVisible(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -317,7 +339,6 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
       await selectedAudio.locator(".el-tag--success").evaluate(element => getComputedStyle(element).color));
     assert.match(await selectedAudio.locator(".helper").innerText(), /Supported formats:/);
     assert.equal(await selectedAudio.locator(".helper br").count(), 1);
-    assert.equal(await page.locator("#audio_id .el-collapse").count(), 0);
     await page.locator("#audio_id").evaluate(element => window.scrollTo({ top: scrollY + element.getBoundingClientRect().top - 96 }));
     await page.locator("#audio_id").screenshot({ path: path.join(screenshots, "audio-selected-en.png"), animations: "disabled" });
     const audioRequests = requests.filter(request => request.path === "/api/select-audio").length;
@@ -354,7 +375,6 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await page.locator('label[for="diarization"]').click();
     assert.equal(await summaryValue(summary, "Speaker diarization").innerText(), "On");
     assert.equal(requests.filter(request => request.path === "/api/validate").length, summaryRequests);
-    assert.equal(await page.locator("#enhancement .el-card__header h2 + .section-caption").count(), 0);
     assert.match(await page.locator('.toggle-row').filter({ has: page.locator('label[for="diarization"]') }).locator("p").innerText(), /mono copy/);
     const hotwordRules = page.locator("#enhancement").getByRole("link", { name: "Model Studio hotword requirements", exact: true });
     const contextRules = page.locator("#enhancement").getByRole("link", { name: "Model Studio context requirements", exact: true });
@@ -371,6 +391,18 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(await page.locator("#context .el-form-item__label").count(), 0);
     assert.equal(await page.locator("#hotword_rows").getByRole("heading", { name: "Hotword list", exact: true }).count(), 0);
     assert.equal(await page.locator(".hotword-toolbar button.is-text").count(), 2);
+    const editor = page.locator("#hotword_rows");
+    assert.match(await editor.locator(".hotword-footer").innerText(), /1 \/ 2,000 rows/);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => {
+      const table = document.querySelector("#hotword_rows .hotword-table")!;
+      return table.querySelector("table")!.clientWidth <= table.clientWidth;
+    });
+    await page.setViewportSize({ width: 1440, height: 1050 });
+    await page.waitForFunction(() => {
+      const headers = document.querySelectorAll("#hotword_rows th");
+      return headers[1].clientWidth > headers[2].clientWidth * 2 && headers[1].clientHeight === headers[3].clientHeight;
+    });
     assert.match(await page.locator("footer").innerText(), /^Powered by MemoFlow · Speech recognition by Alibaba Cloud Model Studio$/);
     assert.equal(await page.locator(".skill-version").innerText(), "Development build");
     const download = page.waitForEvent("download");
@@ -393,22 +425,29 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     const table = page.locator(".hotword-table");
     assert.ok(Math.ceil((await table.boundingBox())!.height) <= 420);
     const scroll = table.locator(".el-table__body-wrapper .el-scrollbar__wrap");
+    const lastText = page.locator("#hotword-2000-text");
+    await lastText.fill("EditedLastTerm");
     const largeEditStart = performance.now();
-    await page.locator("#hotword-2000-text").fill("EditedLastTerm");
-    assert.equal(await page.locator("#hotword-2000-text").inputValue(), "EditedLastTerm");
-    t.diagnostic(`Last-row edit completed in ${Math.round(performance.now() - largeEditStart)} ms`);
+    await page.keyboard.press("A");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    t.diagnostic(`Last-row keypress and two frames in ${Math.round(performance.now() - largeEditStart)} ms`);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "hotword-2000-weight");
+    assert.equal(await lastText.inputValue(), "EditedLastTermA");
     assert.ok(await scroll.evaluate(element => element.scrollTop) > 0);
     await page.locator("#hotword_rows input[type=file]").setInputFiles(path.join(root, "fixtures/scroll.xlsx"));
     await page.getByText("Imported: scroll.xlsx", { exact: true }).waitFor();
     assert.equal(await page.locator(".hotword-error-row").count(), 0);
     await assertHotwordHeader(table);
+    await assertHotwordHover(table);
     assert.equal(await page.locator("#hotword-1-weight").evaluate(element => getComputedStyle(element).textAlign), "center");
     assert.equal(await summaryValue(summary, "Hotwords").innerText(), "61 rows");
     await page.evaluate(() => window.scrollTo(0, 600));
     const firstStickyTop = (await summary.boundingBox())!.y;
     await page.evaluate(() => window.scrollTo(0, 800));
     const secondSticky = (await summary.boundingBox())!;
-    assert.ok(Math.abs(firstStickyTop - 96) <= 1);
+    const header = (await page.locator(".topbar").boundingBox())!;
+    assert.ok(firstStickyTop > header.height && firstStickyTop <= header.height + 24);
     assert.ok(Math.abs(secondSticky.y - firstStickyTop) <= 1);
     assert.ok(secondSticky.y + secondSticky.height <= (await page.locator(".action-bar").boundingBox())!.y);
     await page.screenshot({ path: path.join(screenshots, "settings-summary-sticky-en.png"), animations: "disabled" });
@@ -464,6 +503,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.ok(Math.ceil((await table.boundingBox())!.height) <= 420);
     await page.waitForFunction(() => (document.querySelector(".hotword-table .el-table__body-wrapper .el-scrollbar__wrap")?.scrollTop ?? 0) > 0);
     assert.equal(await page.locator("#hotword-61-weight").evaluate(element => element === document.activeElement), true);
+    assert.equal(await page.locator("#hotword-61-weight").getAttribute("aria-describedby"), "hotword-61-weight-errors");
     const weightMessage = await page.locator("#hotword-61-weight-errors").innerText();
     assert.match(weightMessage, /integer from 1 to 5/);
     await page.locator(".language-select").click();
@@ -479,6 +519,11 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await page.locator("#hotword_rows").evaluate(element => window.scrollTo({ top: scrollY + element.getBoundingClientRect().top - 96 }));
     await page.locator("#hotword_rows").screenshot({ path: path.join(screenshots, "hotwords-zh-header-dark.png"), animations: "disabled" });
     await assertHotwordHeader(table);
+    await assertHotwordHover(table);
+    const errorCell = table.locator(".hotword-error-row td").first();
+    await errorCell.hover();
+    assert.equal(await errorCell.evaluate(element => getComputedStyle(element).getPropertyValue("--el-table-row-hover-bg-color")),
+      await table.evaluate(element => getComputedStyle(element).getPropertyValue("--el-color-danger-light-8")));
     await page.locator(".theme-select").click();
     await page.getByRole("option", { name: "浅色", exact: true }).click();
     await page.locator(".language-select").click();
@@ -549,12 +594,14 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(await page.locator("#config-fields").count(), 0);
     assert.equal(await summary.count(), 0);
     assert.equal(await page.locator("#api-key-value").count(), 0);
-    assert.ok(await page.locator("#page-title").evaluate(element => element.getBoundingClientRect().top >= 76));
+    assert.ok((await page.locator("#page-title").boundingBox())!.y > header.height);
+    assert.equal(await page.locator('.steps [aria-current="step"]').innerText(), "Preview");
     assert.equal(await page.locator(".preview-context").textContent(), input);
     assert.match(await page.locator("#review").innerText(), /MemoFlow/);
     assert.match(await page.locator("#review").innerText(), /Kubernetes/);
     assert.match(await page.locator("#review").innerText(), /Enabled\. The review page will open after transcription\./);
     await assertHotwordHeader(page.locator("#review .hotword-table"));
+    await assertHotwordHover(page.locator("#review .hotword-table"));
     assert.equal(await page.locator("#review .el-table__body tbody tr").first().locator("td").nth(2).evaluate(element => getComputedStyle(element).textAlign), "center");
     const previewBeforeLanguage = await (await context.request.get(origin + "/api/session")).json();
     const previewChecks = requests.filter(request => request.path === "/api/validate").length;
@@ -572,7 +619,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.equal(requests.filter(request => request.path === "/api/validate").length, previewChecks);
     await copy.click();
     const copiedEnglish = await page.evaluate(() => navigator.clipboard.readText());
-    assert.equal(copiedEnglish, `Confirm sending the recording in this preview to Alibaba Cloud Model Studio in the Beijing region for transcription with ${sessionDescription.model}. Editing session ID: ${connection.session_id}`);
+    assert.equal(copiedEnglish, `Confirm sending the recording in this preview to Alibaba Cloud Model Studio in the Beijing region for transcription with ${sessionDescription.model}. Confirmation code: ${connection.session_id}.${previewAfterLanguage.preview.validation_id}`);
     assert.equal(await page.getByRole("textbox", { name: "Confirmation message", exact: true }).inputValue(), copiedEnglish);
     await assert.rejects(fs.access(path.join(root, ".asr-transcription/.state/jobs")), { code: "ENOENT" });
     await page.screenshot({ path: path.join(screenshots, "preview-en-light.png"), animations: "disabled" });
@@ -622,7 +669,11 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     const deleteRow = page.getByRole("button", { name: /^Delete row \d+$/ });
     while (await deleteRow.count()) await deleteRow.first().click();
     await page.getByRole("button", { name: "Add hotword", exact: true }).click();
-    await page.locator("#hotword-1-text").fill("TypedTerm");
+    await page.locator("#hotword-1-text:focus").waitFor();
+    const ime = await context.newCDPSession(page);
+    await ime.send("Input.imeSetComposition", { text: "ceshi", selectionStart: 5, selectionEnd: 5 });
+    await ime.send("Input.insertText", { text: "测试" });
+    await ime.detach();
     await page.locator("#hotword-1-weight").fill("5");
     await page.getByRole("button", { name: "Confirm and preview", exact: true }).click();
     await copy.waitFor();
@@ -630,7 +681,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await copy.waitFor();
     assert.equal(await page.locator(".preview-context").textContent(), input);
     assert.match(await page.locator("#review").innerText(), /Enabled\. The review page will open after transcription\./);
-    assert.match(await page.locator("#review").innerText(), /TypedTerm/);
+    assert.match(await page.locator("#review").innerText(), /测试/);
     await page.locator(".language-select").click();
     await page.getByRole("option", { name: "简体中文", exact: true }).click();
     await page.locator(".theme-select").click();
@@ -638,12 +689,15 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: path.join(screenshots, "preview-zh-mobile.png"), animations: "disabled" });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await assertHotwordHover(page.locator("#review .hotword-table"));
     await page.getByRole("button", { name: "复制给 Codex", exact: true }).click();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
-    assert.equal(copied, `确认将本次预览中的录音发送至阿里云百炼北京地域，使用 ${sessionDescription.model} 转写，编辑会话编号：${connection.session_id}`);
+    const currentPreview = await (await context.request.get(origin + "/api/session")).json();
+    await assert.rejects(confirmSession(root, copiedEnglish.split(": ").at(-1)!), /预览/);
+    assert.equal(copied, `确认将本次预览中的录音发送至阿里云百炼北京地域，使用 ${sessionDescription.model} 转写，确认码：${connection.session_id}.${currentPreview.preview.validation_id}`);
     assert.equal(await page.getByRole("textbox", { name: "确认消息", exact: true }).inputValue(), copied);
-    const copiedId = copied.split("：").at(-1)!;
-    const receipt = await confirmSession(root, copiedId);
+    const copiedCode = copied.split("：").at(-1)!;
+    const receipt = await confirmSession(root, copiedCode);
     await page.locator("#session-ended").waitFor();
     await page.getByText("已交给 Codex", { exact: true }).waitFor();
     assert.equal(await page.locator("#config-fields").count(), 0);
@@ -651,7 +705,7 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     assert.ok((await page.locator("#session-ended").innerText()).includes(String(receipt.job_id)));
     assert.equal(await exited, 0, diagnostics.errors);
     assert.equal(diagnostics.errors, "");
-    assert.deepEqual(await confirmSession(root, copiedId), receipt);
+    assert.deepEqual(await confirmSession(root, copiedCode), receipt);
     const files = await fs.readdir(path.join(root, ".asr-transcription/.state/jobs"));
     assert.equal(files.length, 1);
     const configuration = await fs.readFile(path.join(root, ".asr-transcription/.state/jobs", files[0], "config.json"), "utf8");
@@ -659,15 +713,14 @@ test("Edge页面以显式编辑会话编号交接一个任务", { timeout: 120_0
     const config = JSON.parse(configuration);
     assert.equal(config.execution_authorized, true);
     assert.equal(config.enhancement.context, input);
-    assert.deepEqual(config.enhancement.hotwords.vocabulary, { TypedTerm: 5 });
-    await assert.rejects(fs.access(path.join(root, ".asr-transcription/.state/sessions", copiedId, "connection.json")), { code: "ENOENT" });
+    assert.deepEqual(config.enhancement.hotwords.vocabulary, { 测试: 5 });
+    await assert.rejects(fs.access(path.join(root, ".asr-transcription/.state/sessions", connection.session_id, "connection.json")), { code: "ENOENT" });
     assert.equal(config.audio.path, path.join(root, "fixtures/sample.wav"));
     assert.ok(await fs.stat(config.audio.path));
-    await assert.rejects(fs.access(path.join(root, ".asr-transcription/.state/web-uploads")), { code: "ENOENT" });
     const storage = await page.evaluate(() => ({ ...localStorage }));
     assert.deepEqual(Object.keys(storage), ["asr-ui-preferences"]);
     assert.ok(requests.every(request => request.origin === origin));
-    assert.equal(requests.filter(request => ["/api/confirm", "/api/reopen", "/api/cancel", "/api/validate-hotwords"].includes(request.path)).length, 0);
+    assert.equal(requests.filter(request => ["/api/confirm", "/api/cancel"].includes(request.path)).length, 0);
     assert.deepEqual(errors.filter(message => !message.includes("status of 422")), []);
     await page.screenshot({ path: path.join(screenshots, "handed-off-zh-mobile.png"), animations: "disabled" });
     await context.close();
@@ -746,11 +799,12 @@ for (const audioName of ["附件 recording.wav", "missing.wav"]) {
       await page.getByRole("button", { name: "Copy for Codex", exact: true }).waitFor();
       assert.equal(await page.locator("#config-fields").count(), 0);
       await assert.rejects(fs.access(path.join(root, ".asr-transcription/.state/jobs")), { code: "ENOENT" });
+      const confirmation = page.getByRole("textbox", { name: "Confirmation message", exact: true });
       if (audioName !== "missing.wav") {
         const audioPath = path.join(root, "fixtures/sample.wav");
         const original = await fs.readFile(audioPath);
         await fs.appendFile(audioPath, "changed after preview");
-        await assert.rejects(confirmSession(root, connection.session_id), /文件在校验期间发生变化/);
+        await assert.rejects(confirmSession(root, (await confirmation.inputValue()).split(": ").at(-1)!), /文件在校验期间发生变化/);
         assert.equal(await page.locator("#review").isVisible(), true);
         await page.getByRole("button", { name: "Back to editing", exact: true }).click();
         await page.locator("#config-fields").waitFor();
@@ -759,7 +813,7 @@ for (const audioName of ["附件 recording.wav", "missing.wav"]) {
         await page.getByRole("button", { name: "Confirm and preview", exact: true }).click();
         await page.getByRole("button", { name: "Copy for Codex", exact: true }).waitFor();
       }
-      const receipt = await confirmSession(root, connection.session_id);
+      const receipt = await confirmSession(root, (await confirmation.inputValue()).split(": ").at(-1)!);
       await page.locator("#session-ended").waitFor();
       assert.equal(await exited, 0, diagnostics.errors);
       const config = JSON.parse(await fs.readFile(path.join(root, ".asr-transcription/.state/jobs", String(receipt.job_id), "config.json"), "utf8"));

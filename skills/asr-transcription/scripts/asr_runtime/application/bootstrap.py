@@ -23,7 +23,8 @@ from ..utils.environment import (
 )
 from ..utils.installation import (
     PIP_SHA256, PIP_VERSION, PIP_WHEEL_PATH, PythonIndex,
-    prune_download_cache, rank_npm_registries, rank_python_indexes, run_installer,
+    bl_install_directory, is_managed_bl_upgrade, prune_download_cache,
+    rank_npm_registries, rank_python_indexes, run_installer,
 )
 
 _NPM_DOWNLOAD_ERRORS = {
@@ -32,7 +33,7 @@ _NPM_DOWNLOAD_ERRORS = {
 }
 
 
-def _install_bailian(runtime: Runtime, node: Path, npm: Path) -> None:
+def _install_bailian(runtime: Runtime, node: Path, npm: Path, destination: Path) -> None:
     """按测速顺序用npm安装锁定BL，仅下载类失败时切换另一个来源。"""
     print("正在比较npm官方源与npmmirror的文件下载速度。", file=sys.stderr, flush=True)
     registries = rank_npm_registries()
@@ -42,7 +43,7 @@ def _install_bailian(runtime: Runtime, node: Path, npm: Path) -> None:
             message = f"正在从{registry}安装百炼 CLI（BL）。"
             print(message, file=sys.stderr, flush=True)
             log.write(f"\n{message}\n")
-            arguments = [str(node), str(npm), "ci", "--prefix", str(runtime.bl_directory),
+            arguments = [str(node), str(npm), "ci", "--prefix", str(destination),
                          "--registry", registry, "--ignore-scripts", "--no-audit", "--no-fund",
                          "--fetch-retries=2", "--prefer-offline", "--json", "--loglevel=http"]
             # npm将结构化结果写stdout，stderr继续提供实时进度；临时结果随上下文关闭。
@@ -141,14 +142,15 @@ def bootstrap(runtime: Runtime, *, cleanup_old_cache: bool = False) -> dict[str,
 
     # 先检查已有BL，避免明知其冲突仍修改Python环境。
     installed = installed_bl_version(runtime)
+    needs_bl_install = installed != BAILIAN_VERSION
     destination = runtime.bl_directory
     if installed is not None:
-        if installed != BAILIAN_VERSION or not runtime.bl_entry.is_file():
+        if not runtime.bl_entry.is_file() or (needs_bl_install and not is_managed_bl_upgrade(runtime, installed)):
             raise SetupError("已有BL安装不匹配或不完整，未覆盖，请先检查。")
-        verify_bl_installation(runtime)
+        verify_bl_installation(runtime, version=installed)
     elif destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise SetupError("BL目标目录非空，未覆盖或自动重试，请先检查上次安装状态。")
-    if installed is None:
+    if needs_bl_install:
         npm = npm_entry(node)
 
     runtime.prepare()
@@ -166,23 +168,22 @@ def bootstrap(runtime: Runtime, *, cleanup_old_cache: bool = False) -> dict[str,
         if installed_python_versions(runtime, expected) != expected:
             raise SetupError("pip结束但Python依赖校验失败，未自动重试。")
 
-    if installed is None:
-        destination.mkdir(parents=True, exist_ok=True)
-        for name in ("package.json", "package-lock.json"):
-            shutil.copyfile(source / name, destination / name)
-
-        _install_bailian(runtime, node, npm)
-        verify_bl_installation(runtime)
+    if needs_bl_install:
+        with bl_install_directory(destination, upgrade=installed is not None) as target:
+            for name in ("package.json", "package-lock.json"):
+                shutil.copyfile(source / name, target / name)
+            _install_bailian(runtime, node, npm, target)
+            verify_bl_installation(runtime, entry=target / runtime.bl_entry.relative_to(destination))
 
     key_file = runtime.path(".env")
     if not key_file.exists():
         shutil.copyfile(runtime.resource("assets/env.example"), key_file)
     report: dict[str, object] = {
-        "status": "already_installed" if installed is not None else "installed",
+        "status": "installed" if needs_bl_install else "already_installed",
         "version": BAILIAN_VERSION, "directory": str(destination), "key_file": str(key_file),
         "python": str(python), "base_python": str(runtime.base_python), "node": str(node),
     }
-    if cleanup_old_cache or python_changed or installed is None:
+    if cleanup_old_cache or python_changed or needs_bl_install:
         try:
             report["cache_cleanup"] = prune_download_cache(runtime, expected, lock["packages"])
         except (OSError, SetupError, ValueError) as error:

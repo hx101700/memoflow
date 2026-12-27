@@ -32,7 +32,7 @@ class Session {
   +validate(payload)
   +preview_ready(validation_id)
   +edit(validation_id)
-  +confirm() ConfirmationReceipt
+  +confirm(validation_id) ConfirmationReceipt
   +cancel() SessionTerminal
   +expire() SessionTerminal_or_None
   +terminal_result()
@@ -65,7 +65,7 @@ class ReviewSession {
   -int _revision
   -Lock _lock
   -bool _closed
-  +description()
+  +description(probe)
   +save(payload)
   +export(payload)
   +audio_path() Path

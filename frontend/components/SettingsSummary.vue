@@ -25,7 +25,7 @@ const rows = computed<[string, string][]>(() => {
   <aside class="settings-summary" :aria-label="t('currentSettings')">
     <ElCard shadow="never" header-class="section-heading">
       <template #header><h2>{{ t('currentSettings') }}</h2></template>
-      <ElDescriptions :column="1" :label-width="90">
+      <ElDescriptions :column="1">
         <ElDescriptionsItem v-for="([label, value], index) in rows" :key="index" :label="label" label-class-name="summary-label" class-name="summary-value">{{ value }}</ElDescriptionsItem>
       </ElDescriptions>
     </ElCard>

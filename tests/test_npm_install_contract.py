@@ -153,7 +153,7 @@ class NpmInstallContractTests(RuntimeTestCase):
         with patch("asr_runtime.application.bootstrap.rank_npm_registries", return_value=list(registries)), \
                 patch("asr_runtime.application.bootstrap.run_installer", side_effect=bounded_installer), \
                 redirect_stderr(io.StringIO()):
-            _install_bailian(self.runtime, self.node, self.npm)
+            _install_bailian(self.runtime, self.node, self.npm, self.destination)
 
     def assert_installed(self) -> None:
         """核对npm保留原锁并安装其指定版本和内容。"""

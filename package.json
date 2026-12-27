@@ -1,6 +1,6 @@
 {
   "name": "memoflow-development",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "scripts": {
@@ -27,6 +27,6 @@
     "vue-tsc": "3.3.12"
   },
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=22.12.0"
   }
 }

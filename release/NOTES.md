@@ -1,36 +1,56 @@
-中文 | [English](https://github.com/hx101700/memoflow/blob/v0.1.7/release/NOTES.en.md)
+中文 | [English](https://github.com/hx101700/memoflow/blob/v0.1.8/release/NOTES.en.md)
 
-# MemoFlow v0.1.7
-
-本次更新让转写、回听校对和版本更新衔接得更顺畅。你可以在对话中直接提出校验要求；账号模式的模型凭据失效时，完成重新授权后，原任务会自动继续。
+# MemoFlow v0.1.8
 
 ### 更新内容
 
-- **同步百炼 CLI 2.14.0**：更新官方 CLI 及依赖，继续使用 Qwen-Audio-3.1-ASR-Flash-Filetrans 转写录音。
-- **提前开启回听校对**：在对话中说“转写并且需要校验”，打开配置页时就会预先开启“转写后回听校对”，也可以在页面中调整。
-- **完善回听稿管理**：每份转写结果对应一份持续保存的校对稿，再次打开即可接着修改。导出文件按录音名和任务编号区分，方便将不同录音的校验稿保存到同一文件夹。
-- **账号授权恢复后自动续转**：账号模式首次识别被明确判定为模型凭据无效时，自动打开官方授权页面。完成授权后，同一任务自动再次提交一次，无需重新填写或再次发送转写请求。
-- **理顺取消与更新流程**：旧配置页服务已经结束时，可正常完成收尾并继续更新；使用新 ZIP 更新后，继续处理原先的录音和回听要求。
-- **修复 Windows 中文路径问题**：解决部分命令行编码环境下，中文路径导致工具回执乱码或 JSON 解析失败的问题。
-- **修正本机测试端口选择**：百炼 CLI 合约测试避开 Fetch 限制的端口，解决系统分配端口触发 `bad port`、导致测试失败的问题。
+#### 转写与更新
+
+- **同步百炼 CLI v2.28.0**，适配新版账号登录及凭据管理机制。
+- **首次登录后自动继续转写**。在浏览器完成百炼授权后，Codex 会继续处理已确认的录音，无需再回复“已完成”。
+- **确认消息与当前预览绑定**。更换录音或修改设置后，旧确认消息自动失效，避免误提交其他录音或配置。
+- **优化旧版运行环境升级流程**。升级百炼 CLI 时，先安装并验证新版，再替换旧版。
+
+#### 优化录音转写页与回听校对页的 UI 设计和用户体验
+
+- **热词表更易编辑**。热词列更宽，长词表输入更流畅。填错的单元格会标红，具体原因显示在同一行。
+- **回听定位更方便**。进度条横跨整个播放器，便于拖到想听的片段。导出校验稿时，若有文件未能生成，页面会列出相应格式和原因。
+- **更容易看清谁在说话**。播放时，当前说话人的姓名会加粗。播放或编辑某一句时，较长的姓名会自动展开。
+
+#### 性能优化
+
+- **转写页打开更快**。减少历史任务的重复读取，缩短历史任务较多时的开页等待时间。
+- **查找旧稿更快**。提供完整任务编号后，Codex 可以直接定位对应任务。
+- **长稿回听更流畅**。减少播放时的重复渲染，优化修改内容的自动保存和回听页面的重新打开速度。
+- **减少转写前的重复准备**。查询账号状态、登录和开始转写时，复用已准备好的本地环境。
+
+#### 问题修复与诊断
+
+- 修复部分热词干扰鉴权错误识别，导致账号凭据失效后未能自动重新授权的问题。
+- 修复部分 Windows 环境下中文更新说明乱码或无法解析的问题。
+- 修复多声道录音时间交错时，回听可能高亮错误句子的问题。
+- 修复返回修改时因连接短暂中断而无法继续编辑的问题。
+- 修复旧版百炼 CLI 被误判为安装不完整的问题。
+- 修复取消编辑时误报成功，以及回听服务退出后残留连接记录影响正常关闭的问题。
+- 完善任务诊断信息，方便 Codex 排查录音是否正确带入、回听设置及账号认证等问题。
 - 修复 bug 并优化使用体验。
 
 ### 下载
 
 | 安装包 | 说明 |
 | --- | --- |
-| **完整包（首次安装推荐手动下载该发行包） · [asr-transcription.zip](https://github.com/hx101700/memoflow/releases/download/v0.1.7/asr-transcription.zip)** | 附带 Python、Node.js 和配套 npm，用于首次安装时准备基础运行环境。 |
-| **轻量包（更新时使用，由 Codex 自动下载） · [asr-transcription-lite.zip](https://github.com/hx101700/memoflow/releases/download/v0.1.7/asr-transcription-lite.zip)** | 复用已安装的 Python、Node.js 和 npm，适合后续更新。 |
+| **完整包（首次安装推荐手动下载该发行包） · [asr-transcription.zip](https://github.com/hx101700/memoflow/releases/download/v0.1.8/asr-transcription.zip)** | 附带 Python、Node.js 和配套 npm，用于首次安装时准备基础运行环境。 |
+| **轻量包（更新时使用，由 Codex 自动下载） · [asr-transcription-lite.zip](https://github.com/hx101700/memoflow/releases/download/v0.1.8/asr-transcription-lite.zip)** | 复用已安装的 Python、Node.js 和 npm，适合后续更新。 |
 
 ### 安装与更新
 
-首次安装，或从 [v0.1.0](https://github.com/hx101700/memoflow/releases/tag/v0.1.0)、[v0.1.1](https://github.com/hx101700/memoflow/releases/tag/v0.1.1) 升级，请将新版 ZIP 交给 Codex，按 [README「安装」一节](https://github.com/hx101700/memoflow/blob/v0.1.7/README.md#安装)完成安装或更新。
+首次安装，或从 [v0.1.0](https://github.com/hx101700/memoflow/releases/tag/v0.1.0)、[v0.1.1](https://github.com/hx101700/memoflow/releases/tag/v0.1.1) 升级，请将新版 ZIP 交给 Codex，按 [README「安装」一节](https://github.com/hx101700/memoflow/blob/v0.1.8/README.md#安装)完成安装或更新。
 
-已安装 [v0.1.2](https://github.com/hx101700/memoflow/releases/tag/v0.1.2) 以及高于此版本的用户，可告诉 Codex“检查并更新语音转写 Skill”，通过自动更新升级到 v0.1.7（即当前版本），后续的正式版本也可通过该方式获取。
+已安装 [v0.1.2](https://github.com/hx101700/memoflow/releases/tag/v0.1.2) 以及高于此版本的用户，可告诉 Codex“检查并更新语音转写 Skill”，通过自动更新升级到 v0.1.8（即当前版本），后续的正式版本也可通过该方式获取。
 
-也支持旧版手动更新：将新版本的 ZIP 和[「安装」一节](https://github.com/hx101700/memoflow/blob/v0.1.7/README.md#安装)中的完整请求一起发给 Codex，即可完成更新。
+手动更新时，将新版本的 ZIP 和[「安装」一节](https://github.com/hx101700/memoflow/blob/v0.1.8/README.md#安装)中的完整请求一起发给 Codex。
 
-升级沿用原工作目录，保留已有运行时、凭据、任务和转写结果。Codex 会将百炼 CLI 依赖准备为本版要求的 2.14.0。
+升级会保留原工作目录中的运行时、凭据、任务和转写结果。
 
 在国内网络环境下使用时，建议为更新操作配置可稳定访问 GitHub 的网络连接，以便顺利检查和下载更新。
 

@@ -141,8 +141,6 @@ class DeliveryTests(RuntimeTestCase):
             self.assertEqual(record["path"], second["files"][extension]["path"])
             self.assertNotEqual(Path(record["path"]).read_bytes(), b"synthetic edited document")
         self.assertEqual(set(Path(self.config["document_directory"]).iterdir()), expected)
-        self.assertFalse((self.root / "delivery").exists())
-        self.assertFalse((self.root / "exports").exists())
         self.cloud.assert_not_called()
 
     def test_overlapping_exports_do_not_replace_each_others_temporary_files(self):
@@ -269,14 +267,14 @@ class DeliveryTests(RuntimeTestCase):
         self.json_path.write_bytes(self.json_path.read_bytes() + b"\n")
         with self.assertRaisesRegex(SetupError, "发生变化"):
             export_job(self.runtime, self.job_id)
-        self.assertFalse((self.root / "delivery").exists())
+        self.assertFalse(Path(self.config["document_directory"]).exists())
 
     def test_result_without_digest_is_not_exported_or_resubmitted(self):
         """验证结果摘要缺失时返回导出来源错误。"""
         self.save_execution(result={"audio_tracks": 2, "sentences": 3})
         with self.assertRaisesRegex(SetupError, "缺少结果JSON摘要"):
             export_job(self.runtime, self.job_id)
-        self.assertFalse((self.root / "delivery").exists())
+        self.assertFalse(Path(self.config["document_directory"]).exists())
         self.cloud.assert_not_called()
 
     def test_no_export_when_recognition_did_not_finish(self):
@@ -284,7 +282,7 @@ class DeliveryTests(RuntimeTestCase):
         self.save_execution(status="RUNNING")
         with self.assertRaisesRegex(SetupError, "尚无"):
             export_job(self.runtime, self.job_id)
-        self.assertFalse((self.root / "delivery").exists())
+        self.assertFalse(Path(self.config["document_directory"]).exists())
 
     def test_unwritable_output_is_local_failure_and_preserves_json(self):
         """验证保存目录写入失败时保留JSON并报告导出失败。"""
@@ -394,7 +392,6 @@ class DeliveryTests(RuntimeTestCase):
             self.assertFalse(report["documents_ready"])
             markdown.assert_not_called()
         self.assertEqual((self.root / "execution/status.json").read_bytes(), before)
-        self.assertFalse((self.root / "delivery").exists())
         self.cloud.assert_not_called()
 
     def test_interrupted_directory_preparation_returns_failed_export(self):

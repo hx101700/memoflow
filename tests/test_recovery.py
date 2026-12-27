@@ -9,6 +9,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+from asr_runtime.application.delivery import export_documents
 from asr_runtime.application.recovery import finish_session, recover_workspace
 from asr_runtime.application.session import Session
 from asr_runtime.utils.job_files import read_config
@@ -42,7 +43,7 @@ class RecoveryTests(WebFixture):
         session, payload, directory = self.expired_session()
         preview = session.validate(payload)
         session.preview_ready(preview["validation_id"])
-        receipt = session.confirm()
+        receipt = session.confirm(preview["validation_id"])
         return session, directory, read_config(self.runtime, receipt["job_id"])
 
     def test_expired_dead_session_cleans_all_session_owned_files(self):
@@ -99,6 +100,10 @@ class RecoveryTests(WebFixture):
         key_temp.write_bytes(b"synthetic key")
         report = self.recover()
         self.assertEqual(report["warnings"], [])
+        self.assertTrue(temp.exists())
+        with patch("asr_runtime.application.recovery.process_is_running", return_value=False), \
+                patch("asr_runtime.application.delivery.publish_document", return_value=1):
+            export_documents(self.runtime, config, None)
         for path in (temp, status_temp, key_temp, directory / "connection.json"):
             self.assertFalse(path.exists())
         for path, data in expected.items():
@@ -212,13 +217,13 @@ class RecoveryTests(WebFixture):
         def unavailable(path):
             """模拟用户保存位置不可读取，保留其他目录的真实操作。"""
             if path == Path(config["document_directory"]):
-                raise PermissionError("synthetic unavailable output")
+                raise AssertionError("开页时访问了历史任务的输出位置")
             return original_iterdir(path)
 
         Path(config["document_directory"]).mkdir(parents=True)
         with patch.object(Path, "iterdir", unavailable):
             report = self.recover()
-        self.assertTrue(report["warnings"])
+        self.assertEqual(report["warnings"], [])
         self.assertFalse(directory.exists())
         self.assertTrue(self.audio.exists())
         self.assertTrue(Path(config["audio"]["path"]).exists())

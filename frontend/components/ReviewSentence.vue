@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { ElButton, ElCard, ElInput, ElOption, ElSelect, ElTag } from "element-plus";
+import { ElButton, ElCard, ElIcon, ElInput, ElOption, ElSelect } from "element-plus";
 import { Clock, RefreshLeft } from "@element-plus/icons-vue";
 import { durationText, type Translate } from "../i18n";
 import { sentenceModified } from "../review";
@@ -51,7 +51,8 @@ function speakerVisible(visible: boolean): void {
 <template>
   <ElCard :id="`review-sentence-${sentence.index}`" class="review-sentence" :class="{ 'is-modified': modified, 'is-current': current, 'is-editing': editing }"
     shadow="never" body-class="review-sentence-body" role="article"
-    :aria-label="t('reviewSentence', { index: sentence.index })" :aria-current="current ? 'true' : undefined">
+    :aria-label="t('reviewSentence', { index: sentence.index })" :aria-current="current ? 'true' : undefined"
+    :aria-description="modified ? t('reviewModified') : undefined">
     <div class="review-sentence-meta">
       <ElSelect v-if="choosingSpeaker" ref="select" class="review-speaker-picker" :model-value="sentence.speaker_id ?? -1" automatic-dropdown
         :disabled="disabled" :aria-label="t('reviewSentence', { index: sentence.index }) + ' · ' + t('reviewSpeaker')"
@@ -59,10 +60,13 @@ function speakerVisible(visible: boolean): void {
         <ElOption :value="-1" :label="t('reviewUnassigned')" />
         <ElOption v-for="speaker in speakers" :key="speaker.id" :value="speaker.id" :label="speaker.name || t('reviewSpeakerName', { id: speaker.id })" />
       </ElSelect>
-      <ElButton v-else class="review-speaker-label" text :disabled="disabled" :aria-label="t('reviewSentence', { index: sentence.index }) + ' · ' + t('reviewSpeaker')" @click="chooseSpeaker">{{ speakerName }}</ElButton>
-      <ElButton class="review-timecode" text :icon="Clock" :disabled="!playable" :aria-label="t('reviewPlaySentence', { index: sentence.index })" @click="emit('play')">{{ durationText(sentence.begin_ms / 1000) }} – {{ durationText(sentence.end_ms / 1000) }}</ElButton>
-      <ElTag v-if="modified" size="small" type="success" effect="plain">{{ t('reviewModified') }}</ElTag>
-      <ElButton class="review-reset" text :icon="RefreshLeft" :disabled="disabled || !modified" :aria-label="t('reviewResetSentence', { index: sentence.index })" @click="emit('reset')">{{ t('reviewReset') }}</ElButton>
+      <ElButton v-else class="review-speaker-label" text :title="speakerName" :disabled="disabled" :aria-label="t('reviewSentence', { index: sentence.index }) + ' · ' + t('reviewSpeaker')" @click="chooseSpeaker">{{ speakerName }}</ElButton>
+      <ElButton class="review-timecode" text :icon="Clock" :disabled="!playable"
+        :title="t('reviewPlaySentence', { index: sentence.index })" :aria-label="t('reviewPlaySentence', { index: sentence.index })" @click="emit('play')">{{ durationText(sentence.begin_ms / 1000) }} – {{ durationText(sentence.end_ms / 1000) }}</ElButton>
+      <ElButton v-if="modified" class="review-reset" text :disabled="disabled"
+        :title="t('reviewResetSentence', { index: sentence.index })" :aria-label="t('reviewResetSentence', { index: sentence.index })" @click="emit('reset')">
+        <ElIcon aria-hidden="true"><RefreshLeft /></ElIcon><span class="review-reset-text">{{ t('reviewReset') }}</span>
+      </ElButton>
     </div>
     <ElInput v-if="editing" ref="input" class="review-text-editor" :model-value="sentence.text" type="textarea" :autosize="{ minRows: 1 }" resize="none" :readonly="disabled"
       :aria-label="t('reviewSentence', { index: sentence.index }) + ' · ' + t('reviewText')" @update:model-value="emit('text', $event)" @blur="finishText" />

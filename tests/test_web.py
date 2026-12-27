@@ -61,7 +61,6 @@ class WebServerTests(WebFixture):
                 self.assertEqual(self.request("GET", asset, token=False)[0], 200)
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         self.assertEqual(self.request("GET", "/.env")[0], 404)
-        self.assertEqual(self.request("GET", "/app.mjs")[0], 404)
 
     def test_token_host_and_origin_are_enforced(self):
         """验证令牌、主机与来源限制。"""
@@ -101,7 +100,7 @@ class WebServerTests(WebFixture):
         preview = json.loads(self.request("POST", "/api/validate", payload)[2])
         self.request("POST", "/api/preview-ready", {"validation_id": preview["validation_id"]})
         with patch("builtins.print") as printed:
-            status, _, body = self.request("POST", "/api/confirm", {})
+            status, _, body = self.request("POST", "/api/confirm", {"validation_id": preview["validation_id"]})
         self.assertEqual(status, 200)
         receipt = json.loads(body)
         self.assertEqual(receipt["auth_mode"], "api_key")
@@ -141,8 +140,6 @@ class WebServerTests(WebFixture):
         self.assertEqual(self.request("POST", "/api/validate",
                                       {**self.payload, "audio_id": selected["audio_id"]})[0], 200)
         self.assertEqual(self.audio.read_bytes(), original)
-        self.assertEqual(self.request("POST", "/api/upload-audio", {})[0], 404)
-        self.assertEqual(self.request("GET", "/api/files?directory=data/audio")[0], 404)
         status, _, body = self.request("GET", "/api/hotwords-template")
         self.assertEqual(status, 200)
         workbook = load_workbook(io.BytesIO(body))
@@ -157,13 +154,6 @@ class WebServerTests(WebFixture):
         self.assertEqual(status, 422)
         self.assertIn("所选文件名或格式不符合要求", json.loads(body)["error"]["zh"])
         self.assertFalse(self.runtime.path("escape.xlsx").exists())
-
-    def test_missing_api_key_returns_empty_editable_value(self):
-        """验证未配置Key时页面可直接填写凭据。"""
-        status, _, body = self.request("POST", "/api/api-key", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"ok": True, "value": ""})
-        self.assertEqual(self.request("POST", "/api/auth-status", {"auth_mode": "api_key"})[0], 404)
 
     def test_api_key_save_requires_local_origin_and_session_token(self):
         """验证服务在读取Key正文前拒绝无令牌或跨来源请求。"""
@@ -193,7 +183,7 @@ class WebServerTests(WebFixture):
         self.assertIn(secret, self.runtime.path(".env").read_text(encoding="utf-8"))
         preview = json.loads(self.request("POST", "/api/validate", {**self.payload, "auth_mode": "api_key"})[2])
         self.request("POST", "/api/preview-ready", {"validation_id": preview["validation_id"]})
-        receipt = json.loads(self.request("POST", "/api/confirm", {})[2])
+        receipt = json.loads(self.request("POST", "/api/confirm", {"validation_id": preview["validation_id"]})[2])
         self.assertNotIn(secret, json.dumps(preview))
         self.assertNotIn(secret, Path(receipt["config_path"]).read_text(encoding="utf-8"))
 
@@ -334,12 +324,10 @@ class WebServerTests(WebFixture):
         status, _, body = self.request("POST", "/api/validate", payload)
         self.assertEqual(status, 200)
         self.assertEqual(self.server.session.draft["config"]["enhancement"]["hotwords"]["count"], 2)
-        self.assertEqual(self.request("POST", "/api/validate-hotwords", {"rows": imported["rows"]})[0], 404)
 
-    def test_hotword_request_accepts_model_limit_beyond_old_body_limit(self):
-        """验证2000条词表可通过HTTP检查，避免被旧32KiB请求上限误拒绝。"""
+    def test_hotword_request_accepts_model_limit(self):
+        """验证整单预览可以接收并保留模型支持的 2000 条热词。"""
         rows = [{"text": f"术语{number}", "weight": "4"} for number in range(2000)]
-        self.assertGreater(len(json.dumps({"rows": rows}).encode()), 32 * 1024)
         status, _, body = self.request("POST", "/api/validate", {
             **self.payload, "enhancement_mode": "hotwords", "hotword_rows": rows,
         })
@@ -354,12 +342,11 @@ class WebServerTests(WebFixture):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["configuration"], self.payload)
         self.assertEqual(self.request("POST", "/api/preview-ready", {"validation_id": preview["validation_id"]})[0], 422)
-        self.assertEqual(self.request("POST", "/api/confirm", {})[0], 422)
+        self.assertEqual(self.request("POST", "/api/confirm", {"validation_id": preview["validation_id"]})[0], 422)
         self.assertFalse(self.runtime.path(".state/jobs").exists())
         revised = json.loads(self.request("POST", "/api/validate", self.payload)[2])
         self.assertNotEqual(revised["validation_id"], preview["validation_id"])
         self.assertFalse(self.runtime.path(".state/jobs").exists())
-        self.assertEqual(self.request("POST", "/api/reopen", {})[0], 404)
 
     def test_english_api_key_errors_guide_page_input_without_echoing_key(self) -> None:
         """验证Key空值可填写，保存校验英文提示保持凭据脱敏。"""

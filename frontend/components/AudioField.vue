@@ -13,7 +13,7 @@ const emit = defineEmits<{ select: [] }>();
     <div v-loading="selecting">
       <ElButton class="file-choice" plain :disabled="disabled" :aria-label="t(audio ? 'replaceAudio' : 'chooseAudio')" @click="emit('select')">
         <span class="file-choice-content">
-          <ElIcon :size="32" :color="audio ? 'var(--el-color-success)' : undefined" aria-hidden="true"><component :is="audio ? DocumentChecked : Document" /></ElIcon>
+          <ElIcon :size="28" :color="audio ? 'var(--el-color-success)' : undefined" aria-hidden="true"><component :is="audio ? DocumentChecked : Document" /></ElIcon>
           <strong class="audio-name">{{ audio ? audio.name : t('chooseAudio') }}</strong>
           <span v-if="audio" class="audio-selection" role="status" aria-live="polite">
             <ElTag size="small" type="success" effect="plain">{{ t('selectedBadge') }}</ElTag>

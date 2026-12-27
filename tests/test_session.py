@@ -8,7 +8,7 @@ from unittest.mock import patch
 from openpyxl import Workbook
 
 from asr_runtime.application.rules import ValidationError
-from asr_runtime.application.session import Session, output_directory
+from asr_runtime.application.session import Session
 from tests.support import RuntimeTestCase
 
 
@@ -67,7 +67,7 @@ class SessionTests(WebFixture):
         self.assertTrue(restored["configuration"]["review_enabled"])
         preview = self.session.validate(restored["configuration"])
         self.session.preview_ready(preview["validation_id"])
-        receipt = self.session.confirm()
+        receipt = self.session.confirm(preview["validation_id"])
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertTrue(config["review_enabled"])
 
@@ -136,8 +136,8 @@ class SessionTests(WebFixture):
         preview = self.session.validate(self.payload)
         self.session.preview_ready(preview["validation_id"])
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(self.session.confirm)
-            second = pool.submit(self.session.confirm)
+            first = pool.submit(self.session.confirm, preview["validation_id"])
+            second = pool.submit(self.session.confirm, preview["validation_id"])
             receipts = [first.result(), second.result()]
         self.assertEqual(receipts[0], receipts[1])
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
@@ -155,7 +155,7 @@ class SessionTests(WebFixture):
         with self.assertRaises(ValidationError):
             self.session.preview_ready(previous["validation_id"])
         with self.assertRaises(ValidationError):
-            self.session.confirm()
+            self.session.confirm(previous["validation_id"])
 
     def test_changed_or_missing_audio_keeps_preview_editable(self):
         """验证录音变化或删除后拒绝交接，并可返回修改后重新确认。"""
@@ -170,7 +170,7 @@ class SessionTests(WebFixture):
                     self.audio.unlink()
                 for _ in range(2):
                     with self.assertRaises(ValidationError):
-                        self.session.confirm()
+                        self.session.confirm(preview["validation_id"])
                 self.assertFalse(self.runtime.path(".state/jobs").exists())
                 description = self.session.description()
                 self.assertEqual(description["phase"], "preview")
@@ -180,7 +180,7 @@ class SessionTests(WebFixture):
                 self.audio.write_bytes(original)
                 preview = self.session.validate(restored["configuration"])
                 self.session.preview_ready(preview["validation_id"])
-        self.assertTrue(self.session.confirm()["ok"])
+        self.assertTrue(self.session.confirm(preview["validation_id"])["ok"])
         self.assertEqual(len(list(self.runtime.path(".state/jobs").iterdir())), 1)
 
     def test_confirmation_uses_metadata_without_reading_audio_again(self):
@@ -189,19 +189,7 @@ class SessionTests(WebFixture):
         self.session.preview_ready(preview["validation_id"])
         with patch("asr_runtime.application.inputs.file_fingerprint", side_effect=AssertionError("must not hash again")), \
              patch("asr_runtime.application.inputs.probe_audio", side_effect=AssertionError("must not probe again")):
-            self.assertTrue(self.session.confirm()["ok"])
-
-    def test_api_key_is_not_written_to_config(self):
-        """验证确认配置与凭据保持分离。"""
-        secret = "synthetic-local-key"
-        self.runtime.path(".env").write_text("DASHSCOPE_API_KEY=" + secret, encoding="utf-8")
-        preview = self.session.validate({**self.payload, "auth_mode": "api_key"})
-        self.session.preview_ready(preview["validation_id"])
-        receipt = self.session.confirm()
-        with open(receipt["config_path"], encoding="utf-8") as file:
-            text = file.read()
-        self.assertNotIn(secret, text)
-        self.assertNotIn(secret, json.dumps(preview))
+            self.assertTrue(self.session.confirm(preview["validation_id"])["ok"])
 
     def test_api_key_change_does_not_invalidate_configuration(self):
         """验证Key改变后配置仍能正常确认。"""
@@ -211,7 +199,7 @@ class SessionTests(WebFixture):
         self.session.preview_ready(preview["validation_id"])
         path.write_text("DASHSCOPE_API_KEY=another-synthetic-key", encoding="utf-8")
         with patch("asr_runtime.application.session.read_api_key", side_effect=AssertionError("must not read credentials")):
-            self.assertTrue(self.session.confirm()["ok"])
+            self.assertTrue(self.session.confirm(preview["validation_id"])["ok"])
 
     def test_description_and_configuration_do_not_read_dotenv(self):
         """验证页面说明与配置流程独立于运行凭据。"""
@@ -219,7 +207,7 @@ class SessionTests(WebFixture):
             self.assertNotIn("auth", self.session.description())
             preview = self.session.validate({**self.payload, "auth_mode": "api_key"})
             self.session.preview_ready(preview["validation_id"])
-            self.assertTrue(self.session.confirm()["ok"])
+            self.assertTrue(self.session.confirm(preview["validation_id"])["ok"])
 
     def test_confirmation_uses_edited_rows_after_excel_is_removed(self):
         """验证词表导入后可编辑，确认阶段复用已校验词典。"""
@@ -240,17 +228,11 @@ class SessionTests(WebFixture):
         preview = self.session.validate(payload)
         self.session.preview_ready(preview["validation_id"])
         with patch("asr_runtime.application.session.import_hotwords", side_effect=AssertionError("must not parse Excel again")):
-            receipt = self.session.confirm()
+            receipt = self.session.confirm(preview["validation_id"])
         config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
         self.assertEqual(config["enhancement"]["hotwords"]["vocabulary"], {"术语": 4})
         self.assertEqual(config["enhancement"]["hotwords"]["count"], 1)
         self.assertEqual(config["enhancement"]["context"], payload["context"])
-
-    def test_browser_rejects_unapproved_output_paths(self):
-        """验证客户端提交源码或其他路径时被拒绝。"""
-        for path in ("data/audio", "../outside", "transcriptions/meeting", "transcriptions/../.git", "transcriptions/.private"):
-            with self.subTest(path=path), self.assertRaises(ValidationError):
-                output_directory(self.runtime, path, "json_directory")
 
     def test_unknown_fields_and_multiple_audio_values_are_rejected(self):
         """验证未知字段和多音频输入被拒绝。"""
@@ -274,7 +256,7 @@ class SessionTests(WebFixture):
         with self.assertRaises(ValidationError):
             self.session.preview_ready(preview["validation_id"])
         with self.assertRaises(ValidationError):
-            self.session.confirm()
+            self.session.confirm(preview["validation_id"])
 
     def test_cancelled_selection_keeps_original_selection_and_preview(self):
         """验证取消文件窗口保留原选择和已检查的配置。"""

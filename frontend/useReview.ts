@@ -1,8 +1,8 @@
 import { computed, ref, shallowRef } from "vue";
-import { uiError, type UiError } from "./api";
-import { ReviewRequestError } from "./review";
+import { uiError, UiError } from "./api";
+import { ReviewRequestError, sentenceModified } from "./review";
 import type { Translate } from "./i18n";
-import type { ReviewApi, ReviewDelivery, ReviewDocument } from "./types";
+import type { ErrorDetail, ReviewApi, ReviewDelivery, ReviewDocument } from "./types";
 
 // 管理可编辑回听稿，串行保存局部修改并在导出前保存完毕。
 export function useReview(api: ReviewApi, t: Translate) {
@@ -14,6 +14,8 @@ export function useReview(api: ReviewApi, t: Translate) {
   const saving = ref(false);
   const operation = ref<"export" | "select" | "prepare" | null>(null);
   const dirtyCount = ref(0);
+  // 已保存的改动也参与“下一处修改”，与待提交队列分开。
+  const modifiedIndices = ref(new Set<number>());
   const dirtySentences = new Map<number, number>();
   let speakerGeneration = 0;
   let generation = 0;
@@ -39,8 +41,11 @@ export function useReview(api: ReviewApi, t: Translate) {
       while (dirtySentences.size || speakerGeneration) {
         const captured = new Map(dirtySentences);
         const capturedSpeakers = speakerGeneration;
-        const sentences = draft.sentences.filter(row => captured.has(row.index))
-          .map(({ index, text, speaker_id }) => ({ index, text, speaker_id }));
+        // 原稿序号从 1 连续生成，校对不能增删或重排句子。
+        const sentences = [...captured.keys()].sort((a, b) => a - b).map(index => {
+          const { text, speaker_id } = draft.sentences[index - 1];
+          return { index, text, speaker_id };
+        });
         const result = await api.request("/api/review/save", { revision: draft.revision,
           ...(sentences.length ? { sentences } : {}),
           ...(capturedSpeakers ? { speakers: draft.speakers.map(speaker => ({ ...speaker })) } : {}) });
@@ -66,8 +71,12 @@ export function useReview(api: ReviewApi, t: Translate) {
 
   // 加载本机校对稿的已保存内容、版本与音频信息。
   async function start(): Promise<void> {
-    try { document.value = await api.request("/api/review"); resumePresence(); }
-    catch (reason) { error.value = uiError(reason, () => t("unavailableHelp")); }
+    try {
+      const draft = await api.request("/api/review");
+      modifiedIndices.value = new Set(draft.sentences.filter(sentenceModified).map(row => row.index));
+      document.value = draft;
+      resumePresence();
+    } catch (reason) { error.value = uiError(reason, () => t("unavailableHelp")); }
   }
 
   // 恢复浏览器在场连接，bfcache返回时复用本页未保存输入。
@@ -84,16 +93,18 @@ export function useReview(api: ReviewApi, t: Translate) {
   // 更新单句正文或说话人归属，并安排自动保存。
   function changeSentence(index: number, change: { text?: string; speaker_id?: number | null }): void {
     if (!editable.value) return;
-    const sentence = document.value?.sentences.find(row => row.index === index);
+    const sentence = document.value?.sentences[index - 1];
     if (!sentence) return;
     Object.assign(sentence, change);
+    if (sentenceModified(sentence)) modifiedIndices.value.add(index);
+    else modifiedIndices.value.delete(index);
     dirtySentences.set(index, ++generation);
     schedule();
   }
 
   // 恢复本句原文和原始归属，沿用正常保存流程且不改变全局姓名。
   function resetSentence(index: number): void {
-    const sentence = document.value?.sentences.find(row => row.index === index);
+    const sentence = document.value?.sentences[index - 1];
     if (sentence) changeSentence(index, { text: sentence.original_text, speaker_id: sentence.original_speaker_id });
   }
 
@@ -134,7 +145,14 @@ export function useReview(api: ReviewApi, t: Translate) {
       if (result.cancelled) return null;
       if (result.delivery.status !== "COMPLETE") {
         const message = result.delivery.status === "PARTIAL" ? "reviewExportPartial" : "reviewExportFailed";
-        error.value = uiError(null, () => t(message));
+        const details: ErrorDetail[] = [];
+        for (const [extension, format] of Object.entries({ xlsx: "Excel", docx: "Word", md: "Markdown" })) {
+          const file = result.delivery.files[extension];
+          if (file?.status === "FAILED") details.push({ field: format, message: file.message });
+        }
+        // 目录检查失败时尚未开始逐格式导出。
+        if (!details.length && typeof result.delivery.message !== "string") details.push({ message: result.delivery.message });
+        error.value = new UiError(() => t(message), undefined, details);
       }
       return result.delivery;
     } catch (reason) { operationFailed(reason); return null; }
@@ -179,6 +197,6 @@ export function useReview(api: ReviewApi, t: Translate) {
   // 卸载后停止定时保存，不在离开时发起无法确认的请求。
   function dispose(): void { disposed = true; suspendPresence(); }
 
-  return { document, error, saveError, conflict, connectionError, saving, operation, dirtyCount, editable,
+  return { document, error, saveError, conflict, connectionError, saving, operation, dirtyCount, modifiedIndices, editable,
     start, resumePresence, suspendPresence, changeSentence, resetSentence, renameSpeaker, addSpeaker, flush, retry, exportDocuments, selectAudio, prepareAudio, dispose };
 }

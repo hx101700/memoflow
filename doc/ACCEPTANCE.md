@@ -1,5 +1,174 @@
 # 验证记录
 
+## 2026-12-28 v0.1.8 发行验收
+
+使用 [开发与验证](DEVELOPMENT.md#开发与验证) 的命令、项目 `.venv` 和 `.runtime/bl-2.28.0-workspace` 内的 Node.js 24.21.0、npm 11.19.0、BL 2.28.0。两处 `package.json` 及锁文件由 npm 同步到 0.1.8。全量 Python 623 项通过，无跳过。版本同步后另跑 `python -X utf8 -m unittest tests.test_package -q`，15 项通过。前端 82 项、Edge 5 项、Vue 类型与构建、mypy 36 个源文件、UML 工具类型及 Skill 格式检查通过。Vite 仍提示 app.js 超过 500 kB。未操作真实账号或发起云端识别。
+
+用 `scripts/build_zip.py` 构建到 `dist/release-v0.1.8/`。两包的 55 个共用文件逐字节一致。已核对源码、双语 README、文件清单、CRC 和两个运行时归档的 SHA-256。分别解压复用测试环境，执行 bootstrap、doctor、serve --no-browser --review，核对 HTTP 200、页面版本 0.1.8、回听预选、取消回执和服务正常退出。
+
+| 文件 | 字节 | 文件数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| asr-transcription-lite.zip | 416256 | 55 | `a3695162947f740d3637f5380da06e33ca2ebb6cfc89448199652f68ea0b5349` |
+| asr-transcription.zip | 70434850 | 57 | `b42abe912340231e16e4914defc4e758853b751b8c1d03cfba8dc581b8d18a93` |
+
+## 2026-12-28 热词编辑与示意图
+
+`npm run build:web`、`npm run test:web`（82 项）、`npm run test:browser`（5 项）通过。Edge 实测 390px 窗口中热词表容器与表格均宽 316px，四列可同时看到。在 905px 窗口的 815px 表格中热词列约 605px，权重列固定 88px。核对中英文、深浅色、错误单元格关联提示、导入、增删和 2,000 行输入。
+
+用构建后的页面及虚构产品评审数据，在 Edge 中分别捕获中英文的填写、预览、交接、回听八张 PNG。示例中的版本号 0.1.8、文件路径、编号和转写内容为发布演示数据。未提交真实转写。两份 README 图片地址已逐一核对。`dist/hotword-layout/` 两包通过文件清单、README、运行代码、CRC、解压后环境、开页与取消检查。正式版本与发布标签均未更改。
+
+## 2026-12-28 说话人和热词表
+
+`npm run build:web`、`npm run test:web`（82 项）和 `npm run test:browser`（5 项）通过。连续播放跨句时只有当前句说话人加粗，暂停后恢复。Edge 悬停实测填写、预览两页的表头与普通悬停行分别为浅色 `#F5F5F5` / `#EBEDF0`、深色 `#1B1B1B` / `#39393A`。错误行继续使用独立的红色悬停变量。
+
+`dist/playback-hover/` 两个候选包的源码、清单、CRC、环境、开页和取消已核对。清单版本 0.1.7，BL 2.28.0。使用本机合成示例，未请求云端识别。
+
+## 2026-12-28 标题和播放器
+
+`npm run build:web`、`npm run test:web` 82 项及 `npm run test:browser` 5 项通过。核对英文标题省略、中文窄屏导出按钮尺寸、文件名保留扩展名、时间与文件名同排、长姓名在播放或编辑时展开且离开后收起。另用合成演示稿对照 320、390 和 800px 下的长姓名、时间和重置操作。完整包和轻量包已核对清单、源码、README、运行时摘要、CRC、解压后环境、开页和取消。使用本机演示内容，未上传录音。
+
+`dist/review-responsive/` 仍为 0.1.7 开发清单，BL 2.28.0。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `asr-transcription-lite.zip` | 416038 | `43f266f3bc55ac26cacbc2fe79276447284eeeda98417162ba50a11c71d3c3ce` |
+| `asr-transcription.zip` | 70434632 | `bc9b5e0ee11a6219a64d89a17313cb3fd93889e950766d59ad1e5826ed96a3b6` |
+
+## 2026-12-28 回听聚焦与定位
+
+在独立合成演示稿的末句实测。原说话人下拉框宽 170px，在 800px 视口将时间右推 86px，在 390px 视口将正文下推 38px。现有姓名与 Element Plus 下拉框共用 96px，展开、按 Esc 收起时，两种窗口的时间和正文坐标均保持。正文与编辑框同用 24px 行高、上下 4px 和左右 8px 内边距，实测本机单行和双行样本的字形上、下空隙约 9px 和 10px。时间按钮在宽窄窗口均保留 8px 水平留白。
+
+`npm run build:web`、`npm run test:web` 82 项、`npm run test:browser` 5 项通过。核对内边距、列表展开和收起、说话人改选、播放、保存和重置。`dist/review-aligned/` 双包均核对资源清单、源码、README、CRC、环境、开页及取消。完整包另验证 7 句合成稿与音频范围读取。开发清单仍为 0.1.7，BL 2.28.0。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `asr-transcription-lite.zip` | 415830 | `c57b45ea9b575f14f20877c9a74b21db951d885d5bd2a3592e02e32b4c481a00` |
+| `asr-transcription.zip` | 70434424 | `6b4401b9ee4cfb90d7a8d76266ada54df7d821399d59134f62e91d32bdead2b3` |
+
+## 2026-12-28 页首与回听排版
+
+本地 `dev`，`npm run build:web`（包括 Vue 类型检查）、`npm run test:web` 82 项和 `npm run test:browser` 5 项通过。用本机合成录音及演示稿检查中英文、深浅色、窄窗口和长文件名。覆盖填写与预览的当前步骤、摘要和首卡对齐、保存状态、文件名保留扩展名、姓名与正文左对齐、时间列、滚动留白、逐句重置和读屏说明。主构建块仍有超过 500 kB 的提示。
+
+两个 `dist/ui-polish/` 候选包复用 0.1.7 清单，BL 2.28.0。核对 52 份 Skill 资源、双语 README、文件摘要、ZIP CRC 和运行时。分别解压后在独立测试工作目录运行 `bootstrap`、`doctor`、开页与取消。从完整包加载演示校对稿，390px 宽度下修改句的重置图标与时间在同一行。没有真实上传或更改个人安装。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `asr-transcription-lite.zip` | 415841 | `5989245a03b869a9d96d8672d96226735def4488bcf3601039f6a8720602cffd` |
+| `asr-transcription.zip` | 70434435 | `2fd57d4ea823e18b6b312b1304338428cfada3b6e41842c8aba60ff24d16c03e` |
+
+## 2026-12-28 原版界面微调
+
+沿用原步骤条、卡片顺序、操作栏和回听播放器。撤回大幅改版后先重建，两个原候选包各 54 个共用文件均与工作树逐字节一致。随后调整字体、图标、灰阶、间距及过渡，未变更接口、认证或交接协议。
+
+- `npm run build:web`（含 Vue 类型检查）、`npm run test:web` 82 项、`npm run test:browser` 5 项通过。Vite 仍报告主包超过 500 kB。测试包含深浅主题、语言切换、窄屏、回听及导出，页面数据均为虚构示例。
+- Edge 字体检查使用开发者工具协议的 `CSS.getPlatformFontsForNode`。本机标题、说明和主按钮按中英文分别使用 Noto Sans SC 和 Segoe UI。混合文件名同时使用两种字体。其他机器的字体可用性以及缩放比例会影响最终显示。
+- `dist/ui-refinement/` 保持 0.1.7 开发清单与 BL 2.28.0。核对 52 份 Git 跟踪的 Skill 资源、两份 README、包内文件、CRC、运行时摘要及两个解压入口。复用测试工作目录执行 `bootstrap`、`doctor`、开页和取消。未上传录音、调用真实模型或修改个人安装。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `asr-transcription-lite.zip` | 417109 | `4bc25bf7d659c861300d8eca182285517ebfac6e54027630864c5503db246c36` |
+| `asr-transcription.zip` | 70435703 | `350fca9be9a6c468174b1bc723c4f31cdcefa1331564454df61c701b12648bb7` |
+
+## 2026-12-27 转写与回听重构
+
+本地 `dev` 工作树，项目清单 0.1.7，BL 2.28.0。按[开发与验证](DEVELOPMENT.md#开发与验证)执行，`MEMOFLOW_BL_CONTRACT_WORKSPACE` 指向 `.runtime/bl-2.28.0-workspace`。真实 CLI 调用指向本机模拟服务，录音、回调和凭据为合成夹具。
+
+- `python -B -X utf8 -m unittest discover -s tests -t . -q` 初跑暴露 18 处旧测试调用，涉及 npm 安装目标、并发确认参数和监听回执中的选择字段。更新调用后全量 623 项通过。`python -X utf8 -m mypy` 检查 36 个源文件通过。
+- `npm run build:web`、`npm run test:web`（82 项）、`npm run test:browser`（5 项 Edge）、`npm run check:uml`、Skill 格式检查及相对链接检查通过。Vite 仍有大于 500 kB 的构建块提示。使用项目共享主题重绘 01、01c、02–07、09–11 共 11 份图，检查生成尺寸、文字节点和缩略图布局。
+- 独立演练同一页面先预览 A，再换成 B。错误工作目录取消返回 `not_found`，原页保持预览。裸会话号及 A 的确认码均未创建任务。B 的确认码创建唯一任务，停服后相同确认码恢复原回执，A 的码仍被拒绝。未上传。
+- 账号错误解析覆盖热词 `Key`、非精确错误码、指定 Key 及再次 401 停止。普通登录进度经 stderr，最终 JSON 经 stdout。独立模型按 Skill 推演旧页、403、附件、授权及回听分流，属于指令检查，未实际运行独立宿主的完整对话。
+
+### 隔离升级
+
+两个独立工作目录使用 v0.1.7 的受管安装、真实 2.14.0 文件和本机 npm 缓存。分别带和不带 `--cleanup-old-cache`，两个目录最终均切换至 2.28.0，再次准备返回 `already_installed`。合成凭据、任务、结果均保持。模拟下载中断后旧入口可用。一次目录切换遇到 WinError 5，核对原版恢复后再次执行成功。另用占用文件验证切换失败回滚。未复测公网全新安装。
+
+### 性能对照
+
+以下测量仅覆盖对应操作，未测量整体转写耗时。
+
+| 合成场景 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 120 个历史任务，开页回收三次中位数 | 747 ms，读取 120 份配置与输出目录 | 120.3 ms，读取 0 份历史配置与外部输出目录 |
+| 按完整任务号查询 | 读取 120 份配置 | 读取 1 份 |
+| Edge 2,000 行词表末格，连续四次输入至两帧刷新 | 1,444–1,672 ms | 26–63 ms。首次渲染约 2.6 秒，清除首个已有错误约 0.9 秒 |
+| Vue 内存渲染，1,000 句中同一句 5 次时钟刷新 | 创建 5,000 个行虚拟节点 | 新建 0 个。此项是节点数，非浏览器耗时 |
+| 3,000 句各 50 汉字，复用已有回听服务 | 完整 GET 返回 1,296,162 字节 | 元信息探测 63 字节，页面实际读取正文时使用完整 GET |
+
+独立输入探针以预聚焦后的原生输入事件为起点。两轮完整 Edge 测试另计 Excel 导入到渲染完成 5.36 秒和 13.35 秒，末行键入至两帧分别为 140 和 357 毫秒。测量起点和负载不同，不能据此推算用户机器的首次显示速度。
+
+### 本地候选包
+
+`dist/refactor-review/` 内两个包均由 `scripts/build_zip.py` 构建。独立比对 Git 中全部 52 份 Skill 文件与发行清单，核对双语 README、源码、运行时摘要、ZIP CRC 和版本。分别解压，在同一已准备的测试工作目录执行 `bootstrap`、`doctor`、`serve --no-browser --review`，检查网页 HTTP 200、回听初值及取消后原进程退出。未替换用户安装。
+
+| 包 | 文件数 | 字节 | SHA-256 |
+| --- | ---: | ---: | --- |
+| `asr-transcription-lite.zip` | 55 | 417373 | `9032e0bb377c630d78b6aef626402a6e23bb5931544202b21165f91886772989` |
+| `asr-transcription.zip` | 57 | 70435967 | `3bddafe440c48d5af9e42db8a47c827e031178dd3ccf87cdd2c54126e44cbd9a` |
+
+## 2026-12-27 全项目审查与测试退役
+
+以 BL 2.28.0 的本地开发工作树为对象，沿用户操作、工具入口、用例和文件读写核对。审查结论及待修正项见 [全项目审查](REVIEW.md#2026-12-27-全项目审查)。本轮对产品流程只做审查，实施范围为测试退役与开发资料。没有真实上传、创建云端密钥、修改用户安装或发布。
+
+### 复现方法与结果
+
+| 检查 | 复现与观测 |
+| --- | --- |
+| 会话与交接 | 用 `tests.test_session.WebFixture`、真实 HTTP 服务和两份内容不同的合成 WAV。A 先完成预览登记，返回修改换 B 并再次登记。使用 A 的原会话编号执行 `confirm`，本地配置指向 B。另在第二个空目录用 A 的会话号取消，返回 cancelled 且生成取消文件，原服务仍在 preview。没有调用 transcribe |
+| 错误码处理 | 使用合法热词 `Key` 生成真实配置，在 BL 边界返回 HTTP 401、`InvalidApiKey` 的合成 JSON，执行生产解析与转写用例。错误码被脱敏替换，登录调用数为 0 |
+| 状态、更新和安装 | 在空合成目录替代 BL 状态回执，`console-status` 生成两个 npmrc，写入合成注释后再查触发 SetupError。Windows PowerShell 5.1 对更新入口的 unmanaged 和模拟 deferred 按 CP936 读取时，退出 0 仍可无法解析 JSON。独立旧 BL 目录配新版锁，bootstrap 在写入前报告安装冲突 |
+| 回听与交付 | 将真实 ReviewSession 初始空姓名列表原样保存，版本 0→1，另一页用版本 0 保存触发冲突。3000 句合成稿重开时，复用探测通过本机 HTTP 接收 1,422,047 字节。更改回听开启任务的原稿目录使其失效，整单预览报 document_directory。用户选择校验稿目录仍在导出阶段 |
+| 渲染与列表 | 无头 Edge 合成探针在 50、500、2000 行末行分别输入 4 个字符，事件到两帧分别约 30–63、125–188、1218–1389 毫秒。只跳过空错误重算仍需约 1219–1254 毫秒。回听用真实 Vue 编译和内存渲染器、轻量替代组件验证 1000 句列表的遍历与虚拟节点数量，不能据此断言所有 DOM 逐帧重绘 |
+| 助手使用路径 | 依据现行 Skill 和 CLI 帮助逐场景推演，模拟两类授权等待、更新失败、回听服务重开、首次就绪回执。失效附件路径的真实开页返回 listening，页面显示选择失败且回听已预选，启动回执未提供这两个字段。未执行独立 ChatGPT 客户端端到端验收 |
+
+### 本地时间开销
+
+同一台 Windows 机器用三次测量的中位数说明数量级。命令计时包含进程启动，未包含 Codex 推理、宿主浏览器打开、用户操作和云端识别。部分采样与其他本地工作重叠，结果不能当作所有用户的等待时间或固定性能阈值。
+
+| 动作 | 三次实测（毫秒） | 中位数（毫秒） |
+| --- | --- | ---: |
+| 轻量包解压副本，日检缓存命中 | 445.5 / 331.2 / 497.8 | 445.5 |
+| 已就绪的独立工作目录再次 bootstrap | 3938.8 / 2965.1 / 3295.8 | 3295.8 |
+| serve 到 listening，含无效附件提示与回听预选 | 1366.6 / 1564.1 / 1558.6 | 1558.6 |
+| 取消当前配置页 | 1265.7 / 1246.4 / 1574.3 | 1265.7 |
+| 无登录凭据的 console-status | 1406.4 / 1520.6 / 1665.1 | 1520.6 |
+| 单独调用 recover_workspace，1 个合成任务 | 7.0 / 6.7 / 9.9 | 7.0 |
+| 同上，40 个任务 | 2662.2 / 227.6 / 245.3 | 245.3 |
+| 同上，120 个任务 | 5427.2 / 673.2 / 747.0 | 747.0 |
+
+历史扫描每次针对 N 个任务调用 N 次 read_config 和 N 次 document_directory，完整编号的 jobs 查询也读取 N 份配置。用 `python -X importtime` 对照入口，cancel 导入 openpyxl 和 av，job-status 及 review-close 还导入 docx。以上均为本机测量。可按上述步骤复现，本机探针保存在忽略目录的 `project-audit-current.py`、`project-audit-handoff.py` 和 `audit-entry-benchmark.py`。
+
+### 测试调整和验证
+
+仅清理已失去独立作用的检查。以前的内容可通过 `git show 6a9c8c2:tests/<文件名>` 查阅。
+
+| 合并或退役 | 仍覆盖当前行为的用例 |
+| --- | --- |
+| 空 Key 重复读取、Key 不进入配置、旧相对路径拦截 | `test_web.py` 的双语凭据测试与 `test_web_options.py` 的凭据隔离、目录登记及用途绑定 |
+| BL quiet 参数单测 | `test_bailian.py` 的完整启动参数和无 shell 检查 |
+| 旧交接授权选项、内存工作簿目录检查 | `test_transcription.py` 的同任务单次执行及词典快照复用。交接授权来源和原录音保留断言已并入。Excel 不落盘由会话测试验证 |
+
+实际执行 `python -B -X utf8 -m unittest discover -s tests -t . -q`，指定 `MEMOFLOW_BL_CONTRACT_WORKSPACE=.runtime/bl-2.28.0-workspace` 的绝对路径。611 项通过，无跳过，用时 254.912 秒。前端 78 项通过，Edge 5 项通过，用时 74.075 秒。浏览器回归实测 2000 行导入 2336 毫秒，末行编辑 1376 毫秒。日志见 `.runtime/project-audit-suite.log`、`.runtime/project-audit-frontend.log` 和 `.runtime/project-audit-edge.log`。下方 615 项属于此前批次，后续新增了两项登录测试，本轮退役六项。测试通过不代表 R11–R25 已修复。
+
+## 2026-12-27 百炼 CLI 2.28.0 集成与边界复核
+
+基线为本地 dev 的 `6a9c8c2`，项目版本保持 0.1.7。按 [开发与验证](DEVELOPMENT.md#开发与验证) 在 `.runtime/bl-2.28.0-workspace` 隔离安装。复用已校验的 Python、Node 原始归档和 wheel 缓存，创建独立虚拟环境，联网安装官方 BL 2.28.0。未读取已安装用户 Skill 的真实凭据，未发起真实账号授权或云端转写。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 上游来源 | GitHub 最新正式页和 npm 指向 2.28.0。Git 标签与源码归档提交均为 `69a899146aa3089bcf399953cc527ef7f6772957`。Windows 解压时根目录 CLAUDE.md 符号链接未创建，已逐字核对归档中的 packages 普通文件及日志。33 个当前上游引用路径均存在。19 版 107 条记录见 [BL 兼容审查](BL_COMPATIBILITY.md) |
+| 本机合约 | 真实 BL 二进制和模拟请求覆盖上传、提交、轮询、保存、代理、失败、额度提示及登录。设置 `MEMOFLOW_BL_CONTRACT_WORKSPACE` 后运行 `python -X utf8 -m unittest discover -s tests -t . -q`，615 项通过，250.998 秒，无跳过。日志 `.runtime/bl-2.28.0-full.log` |
+| 手动修复收敛后的回归 | `test_bailian`、`test_console_login`、`test_transcription`、`test_cli_receipt_encoding` 共 81 项通过。打包、启动、附件及会话控制 48 项通过。普通登录、用户要求修复、原进程恢复分别验证，损坏配置在清 Key 和开浏览器前停止。该次修改后运行定向回归，未重跑全量 |
+| 同目录凭据切换 | 扩充 `tests.test_console_login` 后 4 项通过。仅回传控制台令牌，旧地址改为北京，实际 BL 将合成请求按建 Key、账号识别、指定 Key 识别、账号识别的顺序发给测试替身。只建一次，账号 Key 保留。该合约使用合成 URL 和异步提交，上传与轮询由独立合约覆盖 |
+| 页面和静态检查 | 78 项前端测试、5 项 Edge 检查、Vue 类型与构建、mypy 36 个源文件、Skill 格式与文档链接通过。图 04、05、07 由共享主题渲染，SVG 边界检查通过。安装流程保持不变 |
+| 双包 | `scripts/build_zip.py` 生成候选，逐项检查文件集、源码及 README 字节、CRC、官方运行时归档 SHA。分别解压后复用测试环境并运行 bootstrap、doctor、serve、取消，HTTP 200，版本与回听预选正确，服务正常退出。轻量包额外核对 `login --help` |
+
+最终测试包在 `dist/bl-2.28.0-review/`，本地核对结果在 `.runtime/bl-2.28.0-package-check.json`。以下摘要对应本地候选。
+
+| 文件 | 字节 | 文件数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| asr-transcription.zip | 70439340 | 57 | `68b796413e40445b4cdff4b8da97d51786894b0ff9363327c4dc0527af34c914` |
+| asr-transcription-lite.zip | 420746 | 55 | `7b9d0c5787a50744f1cb8f4df71d8beb012a3ffb4421eca5f929ef8f4c79a070` |
+
 ## 2026-12-01 v0.1.7合并与发布准备
 
 版本通过npm version统一为0.1.7（根package/lock与BL运行包package/lock），BL固定2.14.0。准备阶段按用户授权合并master并上传GitHub草稿；后续正式发布记录见本节末尾。

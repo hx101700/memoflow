@@ -6,7 +6,7 @@
 
 MemoFlow 的目标是从语音生成符合用户习惯、重点要求和指定格式的纪要，并采用用户确认的范例与修改反馈改善后续结果。当前 `asr-transcription` Skill 实现第一阶段：把单个录音转为原始 JSON 和 Word、Excel、Markdown 转写校对稿，并支持已有结果的本机人工回听、文字与说话人修改、独立校验稿导出。第二阶段的个性化纪要生成、偏好存储及反馈学习仍在开发中，当前代码尚未实现。
 
-固定模型为 `qwen-audio-3.1-asr-flash-filetrans`，北京地域，使用官方百炼 CLI（BL）`2.14.0` 临时 OSS 上传。CLI、core、commands、runtime 均由 npm 锁定官方版本。版本比较及升级取舍见 [BL_COMPATIBILITY](BL_COMPATIBILITY.md)。
+固定模型为 `qwen-audio-3.1-asr-flash-filetrans`，北京地域，使用官方百炼 CLI（BL）`2.28.0` 临时 OSS 上传。CLI、core、commands、runtime 均由 npm 锁定官方版本。版本比较及升级取舍见 [BL_COMPATIBILITY](BL_COMPATIBILITY.md)。
 
 | 参与者 | 职责 |
 | --- | --- |
@@ -74,7 +74,7 @@ Python 模块路径相对于 `skills/asr-transcription/scripts/asr_runtime/`，�
 | `__main__.py` / `web.py` / `review_web.py` | CLI 与 HTTP 分派；配置页事件连接、回听页音频Range读取及各自服务生命周期 |
 | `application/bootstrap.py` / `diagnostics.py` | 安装工作目录依赖、诊断本机条件 |
 | `application/session.py` | 编辑会话、附件与原生窗口共用音频登记、内存热词导入、预览与交接 |
-| `application/recovery.py` | 正常关闭及下次开页时回收可确认归属的临时文件 |
+| `application/recovery.py` | 在关页、下次开页和原稿导出时回收对应的临时文件 |
 | `application/inputs.py` / `rules.py` | 读取输入事实、统一应用模型规则；rules 无 I/O |
 | `application/transcription.py` | 任务执行占用、账号鉴权受限恢复、元信息／状态查询和原稿导出 |
 | `application/review.py` | 已有任务的回听会话、版本化校对草稿、音频绑定和校验稿导出 |
@@ -104,23 +104,23 @@ Session、ReviewSession、PathPicker 持有实际生命周期；无状态操作�
 | 转写任务 `job_id` | 有效预览被代码交接时 | 配置固定；一次执行占用，原进程内可恢复一次账号鉴权 | 配置/摘要、ASR执行记录、原JSON及音频引用 |
 | 回听会话 `ReviewSession` | 为已有 JSON_READY 任务打开回听服务时 | 复用job_id；保存、导出、结束，不改变转写执行状态 | job目录下review草稿、必要播放副本与临时连接 |
 
-转写工单只负责“填写 → 预览”，往返不生成任务编号。前端完成预览展示后登记当前版本；后端可确认“当前预览已就绪”，不把成功校验直接等同页面状态。返回修改先通知后端，成功后才恢复可编辑表单。
+转写工单只负责“填写 → 预览”，往返不生成任务编号。前端完成预览展示后登记当前版本；后端可确认“当前预览已就绪”，不把成功校验直接等同页面状态。返回修改先通知后端，成功后才恢复可编辑表单。若回执丢失，仅查询一次当前会话，核实同一录音已退回编辑且无新预览后复用本页输入。
 
 `review_enabled` 随工单预览和交接配置保存，不映射为BL参数。成功JSON及执行记录落盘后，true直接返回JSON_READY，由Skill打开人工回听，不调用文档导出或创建文档目录；false沿原流程自动生成三格式原稿。旧任务缺失此可选字段时按false处理，仍可按用户要求用原job_id打开回听。回听开关不影响原JSON和任务执行占用。
 
-用户在开页前明确要求回听时，Skill使用`serve --review`。Session的`initial_review_enabled`通过`/api/session`提供给前端，仅在没有已有预览时初始化表单；已有预览从其configuration恢复。用户可关闭，最终任务仍取网页确认的review_enabled。初值不写入任务、不增加页面同步接口或交接步骤。
+用户在开页前明确要求回听时，Skill使用`serve --review`。Session的`initial_review_enabled`通过`/api/session`提供给前端，仅在没有已有预览时初始化表单；已有预览从其configuration恢复。用户可关闭，最终任务仍取网页确认的review_enabled。启动回执中的 `audio_selected` 和 `initial_review_enabled` 表示初始选择。开启回听时文档目录只表示导出窗口的起点，实际保存位置由用户导出时选择。
 
 每个成功任务固定对应一份本机校对稿；没有修改时原JSON就是基线，有修改时同一job的 `review/draft.json` 保存最新差异。网页是临时编辑窗口，导出、取消选择、不修改或关闭服务都不删除稿件，后续按同一job恢复。
 
-预览有“复制给 Codex”按钮，复制明确开始请求及 `session_id`。Skill 必须从当前用户确认消息读取编号；仅“继续”不能选择会话，不从启动回执、历史或目录代替用户选择。会话编号是定位信息，保护请求的令牌是另一数据。
+“复制给 Codex”同时复制上传授权和预览确认码 `session_id.validation_id`。前段定位编辑会话，后段标识这次预览。确认码来自用户发回的消息，供本机控制请求使用的令牌仅存放在私有连接记录。返回修改使原预览失效，重新预览会生成新码。
 
-`confirm --session ID` 定位私有连接信息并调用受保护的本机 HTTP。Session 锁内检查截止时间、预览状态和版本，核对音频 size/mtime，再按本次任务编号、音频及结果路径检查完整 Windows 命令长度。通过后先保存候选回执，再写配置及摘要，最后原子发布 config.json 作为完成标记。长度超限时保留预览供返回修改，不创建任务文件。读取回执时，只有对应配置已发布才视为交接成功；成功后配置不可修改，重复确认读取同一份回执。CLI 先读持久回执，因此响应丢失、网页服务已经结束时仍可恢复原编号。
+`confirm --code CODE` 定位私有连接信息并调用受保护的本机 HTTP。Session 锁内检查截止时间、预览状态和版本，核对音频 size/mtime，再按本次任务编号、音频及结果路径检查完整 Windows 命令长度。通过后先保存候选回执，再写配置及摘要，最后原子发布 config.json 作为完成标记。长度超限时保留预览供返回修改，不创建任务文件。读取回执时，只有对应配置已发布才视为交接成功；成功后配置不可修改，同一预览重复确认读取同一份回执。CLI 先读持久回执，因此响应丢失、网页服务已经结束时仍可恢复原编号。
 
 会话有效期为从创建起固定两小时，使用一次计时器及操作时截止时间检查。到期与交接共用状态保护，只有一个终态。没有活动上报、心跳、逐次草稿保存或云端进度轮询。页面通过单向事件连接收到交接、到期或取消结果，呈现结束提示，由用户关闭标签页。
 
 填写或预览期间用户要求取消、明确转写新录音、检查更新或安装新 ZIP，Skill 先用当前对话活动页面的编号运行 `cancel`，取得结果并等待原 `serve` 退出，再按本次意图继续。新录音按更新、必要的环境准备、带入附件开页顺序执行；确认旧预览才进入交接。Session 在同一状态锁内先原子保存 `cancelled.json`，再发布取消终态。此文件只有取消状态，没有输入内容或连接凭据；正常清理与下次回收均保留它。
 
-CLI 先读取已有交接或取消结果，连接或 HTTP 失败后再次读取；仍无结果时，仅 `cancel` 调用 `recovery.cancel_stopped_session()`。连接记录不存在，或记录中的 PID 已确认退出时，该入口再次读取终态，保留退出前已完成的交接；仍无终态才保存现有取消记录并调用 `finish_session()` 清理暂存。正常结束、到期或旧残留已清理的编辑服务因此也可收尾，随后继续更新或新录音。服务仍存活、PID 状态未知或记录不可读时保留错误与文件；端口不可达本身不证明服务已结束。`confirm` 不进入此收尾路径，也不创建替代任务。
+CLI 优先读取本机终态。HTTP 结果丢失时再读取一次，同一版本的确认只能得到原任务。取消使用 `cancel --session ID`。未找到终态和连接记录时返回 `not_found`，只说明当前工作目录没有对应记录。核对原目录和原服务是否退出后再继续。仅当连接记录指向已退出进程时，`cancel_stopped_session()` 才复核交接并为未交接的会话保存取消回执。端口不可达、进程仍存活或无法判断时保留现场。
 
 确认发现原录音变化或无法读取时保留当前预览并拒绝交接，用户可经现有“返回修改”重新选择、校验；无需新事件或状态轮询。音频从本次附件或系统文件窗口登记的原路径读取，Excel 仅在内存解析；交接保存参数与来源引用。取消、到期只清理会话临时记录，原文件和已保存 Key 保留。结束时移除临时连接令牌并关闭服务。已经创建的任务、登录等待和转写不受两小时编辑期限影响。关闭标签页并不能可靠地证明服务结束。
 
@@ -128,14 +128,14 @@ CLI 先读取已有交接或取消结果，连接或 HTTP 失败后再次读取�
 
 正常关闭依次执行：`Session.cleanup()` 设置关闭状态并取消原生选择窗口 → HTTP 服务器等待请求线程结束 → `recovery.finish_session()` 回收磁盘暂存。热词接收在内存中完成；writer 的 finally 先处理自身临时文件，统一回收发生在请求线程结束后。
 
-若服务被强制终止，退出清理可能没有运行。下次同一工作目录启动 `serve` 时，`recover_workspace()` 读取有效任务配置以定位文档临时文件，并回收满足条件的会话残留。会话须同时达到原两小时截止时间、所属进程已确认结束；进程仍存活或状态未知时保留对应临时文件，任务配置不可读时保留该任务的文件。进程编号复用时也按仍存活处理。它是开页前的一次检查，不是后台定时任务，也不恢复或重传识别。
+若服务被强制终止，下次启动 `serve` 时按会话截止时间与原进程状态回收残留。进程仍在或状态不明时保留暂存。开页只查看工作目录的自有暂存，跳过历史任务配置、结果和外部文档目录。
 
 | 文件类别 | 处理与依据 |
 | --- | --- |
 | 输入音频与热词 Excel | 音频直接读取原路径；Excel 内存解析；不产生输入文件副本，原文件不属于清理范围 |
 | 未发布配置与候选回执 | 按所属会话清理 config.json.tmp、config.sha256、候选 receipt；存在执行目录或其他归属异常时保留 |
 | 会话内 Key 暂存 | .env 及 python-dotenv 的同目录临时文件随会话回收；正式运行根 .env 始终保留 |
-| JSON / 文档原子写入临时文件 | 文件名记录 PID。下次serve回收执行与会话目录、原稿输出目录中属于已结束进程的临时文件，保留正式记录和成品；不扫描旧delivery目录 |
+| JSON / 文档原子写入临时文件 | 文件名记录 PID。开页清理本机执行及会话目录中已退出进程的 JSON 暂存。导出原稿时才清理同一任务原稿目录的临时文档。保留正式文件和回听导出目录。 |
 | Python 库临时目录 | serve、review、transcribe、export 使用私有 .runtime/tmp/python-PID-随机值，正常退出清理；死进程目录在下次 serve 回收 |
 | 原录音、mono.flac、原始 JSON、成品、任务与执行占用 | 保留，供执行、核对、状态查询或重导 |
 | 正式 API Key、BL 凭据、安装包缓存及无归属旧文件 | 保留；不扫描系统 Temp 或任意用户目录 |
@@ -157,13 +157,15 @@ CLI 先读取已有交接或取消结果，连接或 HTTP 失败后再次读取�
 | 登记录音 | 本次附件路径或系统窗口返回路径，统一检查文件位置与格式、读取大小并登记 audio_id | 原文件引用与页面展示 |
 | 导入热词 | 有界接收 Excel 字节，在内存读取工作表 | 热词数据数组 |
 | 预览 | 选项与增强规则、音频探测和 SHA、输出根目录 | 内存预览快照与版本 |
-| 交接 | 预览就绪、截止时间、音频 size/mtime、实际 Windows 命令长度 | 不可变授权配置 |
+| 交接 | 预览就绪、确认码与当前版本匹配、截止时间、音频 size/mtime、实际 Windows 命令长度 | 不可变授权配置 |
 | 执行 | 配置协议/摘要、音频完整摘要、当前凭据 | 本次 BL 命令 |
 | 原稿重导 | 已保存成功记录与原始 JSON 摘要 | 固定任务目录的三种原稿 |
 
 热词从 Excel 去除表头、忽略完全空白行，保留无效单元格及原值供修正。网页行序号按当前数组从 1 连续编号，删除后重排。后端错误的行号在接收时绑定组件稳定键；后续删行时，提示随原词条保留。表格最大高度为 420px，更多行在组件内滚动，表头保持可见。
 
 Excel 使用 BytesIO 在内存读取并填充数据数组，文件不可读、表头或结构不符时提示导入问题。热词与上下文内容仅在点击“确认并预览”后通过 `/api/validate` 校验：热词调用 `validate_hotword_rows()` → `build_vocabulary()`，上下文调用 `validate_context()`。编辑、导入成功、失焦和语言切换均不触发内容校验。相同文本的重复行与权重问题在最终检查后定位标红；输入原值保留供修改。
+
+热词表沿用 Element Plus 输入框。表格接收行数组的浅副本，行内字段继续响应输入，表格只在增删或替换行时重新处理结构。编辑没有匹配诊断的单元格时沿用原诊断列表。
 
 检查期间保留表单及摘要，只暂时禁用输入、导入和选择操作；成功后展示这次输入的预览，失败后恢复编辑。主表单不维护额外修订计数，也不因检查期间的变动自动请求返回编辑。真正发出下一次 `/api/validate` 前替换旧词表诊断，保留数据、稳定行键和导入记录；新响应显示当次结果。Key 异步读取仍保留独立版本，用于丢弃认证方式切换后的迟到响应。
 
@@ -177,15 +179,17 @@ Excel 使用 BytesIO 在内存读取并填充数据数组，文件不可读、�
 
 API Key 与任务快照分离。`KeyDisplay.vue` 的局部状态持有密码输入；专用受保护请求加载/保存私有 `.env`，配置只记录认证方式。网页可以单独保存 Key，预览前按需保存未提交的修改，执行时读取当前值。保存复用 python-dotenv，在会话目录的 .env 副本完成修改后替换正式 .env，使中断残留具有明确归属。Key 不进入任务配置、日志、聊天或浏览器持久存储。
 
-控制台模式复用当前工作目录的BL模型凭据；未知时查询一次本机状态，缺失才进行首次登录。两种模式的在线有效性都由实际BL调用判断。用户交接时已确认上传范围与可能的费用；普通首次login仍在用户回复“已完成”后读取原登录结果，再执行同一任务。运行中的401/InvalidApiKey恢复由transcribe内部自动续行，两种路径都不重复业务确认。
+账号模式复用工作目录的 BL 默认配置。公开 `auth status` 返回模型 Key 或中国站北京会话时即可执行，只有 OpenAPI 凭据不满足本流程。仅有会话时，BL 在用户确认后的首次模型请求中创建并保存普通 Key。首次登录和自动恢复都等待官方回调。
 
-登录及账号模式transcribe从首次调用就采用正常Windows网络／桌面执行权限；恢复路径在清除失效Key前检查权限。`check_login_execution_context()` 拒绝已观察到会导致浏览器失败的受限令牌。官方 BL 2.14.0 的 `buildOpenInvocation()` 使用 Windows 命令引用和 `windowsVerbatimArguments` 保留完整 URL；Python 直接调用 `bl auth login --console`，由 BL 打开系统默认浏览器、等待回调并保存凭据。
+BL 的显式地址覆盖会阻止建 Key。账号登录回调后及账号转写的 `prepare_input` 调用 `ensure_console_endpoint()`，只比较工作区 default 的 `base_url`。已有配置地址缺失或不同才调用 BL 原生 `config set` 固定北京。BL 读到损坏的 JSON 时可回落空配置，因此迁移前遇到损坏文件即停止并保留原件。该处理独立于安装、回听及指定 Key 分支。指定 Key 模式显式使用北京地址，密钥只经子进程环境传递。两种模式均移除可改写生产端点的 `BAILIAN_PRE`。
 
-官方2.14.0的浏览器登录要求text输出；Python使用`--output text`等待原进程，按退出码解释失败，原始登录stderr保留在进程内。BL先注册完成事件再异步打开浏览器，空等返回TIMEOUT，结束却未保存凭据返回GENERAL。成功后单独以JSON查询公开本机状态，区分控制台会话与ASR所需的模型Key；识别和状态命令的JSONL错误仍由explain_cli_error读取末尾根对象并脱敏。
+登录及账号模式transcribe从首次调用就采用正常Windows网络／桌面执行权限；恢复路径在清除失效Key前检查权限。`check_login_execution_context()` 拒绝已观察到会导致浏览器失败的受限令牌。官方 BL 2.28.0 的 `buildOpenInvocation()` 使用 Windows 命令引用和 `windowsVerbatimArguments` 保留完整 URL；Python 直接调用 `bl auth login --console`，由 BL 打开系统默认浏览器、等待回调并保存凭据。
 
-当前BL在普通成功或错误退出前等待已跟踪的stdout/stderr写入完成，SIGINT路径使用500毫秒短截止；JSON模式不加入纯文本刷新警告。MemoFlow继续等待原进程，不增加输出转交线程或退出补丁。2.14.0还将HTTP200中success=false且带error_code/errorCode/error_msg/errorMsg的业务失败映射到既有错误字段，并支持requestId别名；Python继续读取api_code、message、request_id、http_status，保留HTTP200与CLI退出1的实际组合。固定源码及具体边界见[模型依据](../skills/asr-transcription/references/model.md#bl复用边界)。
+官方2.28.0的浏览器登录要求text输出；Python使用`--output text`等待原进程，按退出码解释失败，原始登录stderr保留在进程内。BL先注册完成事件再异步打开浏览器，空等返回TIMEOUT，结束却未保存凭据返回GENERAL。成功后单独以JSON查询公开本机状态，区分控制台会话与ASR所需的模型Key；识别和状态命令的JSONL错误仍由explain_cli_error读取末尾根对象并脱敏。
 
-`recognition_arguments()` 统一映射 BL 选项。热词序列化为一个 JSON 参数，上下文使用一个 `--context=<原文>` 参数，子进程采用参数数组与 `shell=False`。交接与执行准备复用同一个命令构造和长度检查；前者允许用户在生成任务前修正超长输入，后者核对即将启动的实际命令。交接不读取 Key 或启动 BL，运行凭据只在执行准备时读取。固定 BL 2.14.0 的即时热词参数仅接受 JSON 文本，没有文件或标准输入入口；规则允许的 2000 条热词不保证都能装入 Windows 的完整命令。来源见 [model.md](../skills/asr-transcription/references/model.md)。
+当前BL在普通成功或错误退出前等待已跟踪的stdout/stderr写入完成，SIGINT路径使用500毫秒短截止；JSON模式不加入纯文本刷新警告。MemoFlow继续等待原进程，不增加输出转交线程或退出补丁。BL 自 2.14.0 起将 HTTP 200 中success=false且带error_code/errorCode/error_msg/errorMsg的业务失败映射到既有错误字段，并支持requestId别名；Python继续读取api_code、message、request_id、http_status，保留HTTP200与CLI退出1的实际组合。固定源码及具体边界见[模型依据](../skills/asr-transcription/references/model.md#bl复用边界)。
+
+`recognition_arguments()` 统一映射 BL 选项。热词序列化为一个 JSON 参数，上下文使用一个 `--context=<原文>` 参数，子进程采用参数数组与 `shell=False`。交接与执行准备复用同一个命令构造和长度检查；前者允许用户在生成任务前修正超长输入，后者核对即将启动的实际命令。交接不读取 Key 或启动 BL，运行凭据只在执行准备时读取。固定 BL 2.28.0 的即时热词参数仅接受 JSON 文本，没有文件或标准输入入口；规则允许的 2000 条热词不保证都能装入 Windows 的完整命令。来源见 [model.md](../skills/asr-transcription/references/model.md)。
 
 官方 core 的 `Client.uploadFile()` 将已解析的 `settings.timeout` 经 `resolveFileUrl()`、`UploadOptions`、`uploadFile()` 传给 `uploadToOSS()`；上传计时器使用该秒数，获取上传凭证仍为15秒。core 的 JSON 请求期限覆盖响应头与 JSON 正文，并在 Node 请求中关闭较短的 undici headers/body 默认期限。上传、提交、轮询、下载与 `--out` 保存均使用官方包。
 
@@ -193,11 +197,13 @@ API Key 与任务快照分离。`KeyDisplay.vue` 的局部状态持有密码输�
 
 当前BL在查询返回后以剩余总预算限制尾部睡眠；预算耗尽不再睡眠或开始下一轮。它不为已发出的HTTP请求施加新的轮询截止时间，当前请求仍受其自身timeout与外层7500秒上限约束。
 
-`transcribe --job ID`读取交接授权，核对协议与当前模型，再独占创建execution目录。一个任务只有一次执行占用，准备失败也保留；外部重复调用只读已有状态，不重启流程。首次run_recognition仅在auth_mode=console、http_status=401且code=InvalidApiKey三个条件同时满足时进入一次恢复；其他错误保持停止。Codex持续等待同一进程，成功后按回听开关交付，失败按实际回执处理。
+`transcribe --job ID`读取交接授权，核对协议与当前模型，再独占创建execution目录。一个任务只有一次执行占用，准备失败也保留；外部重复调用只读已有状态，不重启流程。公开错误码按 BL 原始字段精确匹配，未知码只做脱敏，保留首尾空白，避免私有热词改变鉴权判断。首次run_recognition仅在auth_mode=console、http_status=401且code=InvalidApiKey三个条件同时满足时进入一次恢复；其他错误保持停止。Codex持续等待同一进程，成功后按回听开关交付，失败按实际回执处理。
 
-恢复先将首次脱敏错误及run_bl阶段写入可选 `auth_recovery_error`，仍保持RUNNING；保存失败即停止，不清Key或登录。随后 `login_console(reset_model_key=True, progress_stream=sys.stderr)` 先检查Windows权限，再通过BL的config set清本工作目录default.api_key，复用官方auth login和auth status。configured=true后复用原job、配置、命令、音频与结果目录；未转换的原录音再次检查SHA，已生成的mono直接复用，再调用一次run_recognition。第二次调用不进入恢复分支，失败即停止。auth_recovery_error始终保留首次错误，后续失败的error带restore_console_auth、retry_input或retry_bl等实际阶段；不因恢复失败而把既有unknown改称not_started。
+普通登录、手动修复和运行中恢复共用 `login_console`。写入前核对已有配置文件可读。仅明确要求修复已停止任务的账号模型 Key 时，使用 `login --reset-model-key`。它复用私有环境和控制台登录，既不依赖宿主的预发设置，也不启动识别。
 
-自动恢复的WAITING_FOR_LOGIN以ASCII转义JSON写到当前transcribe的stderr，stdout只返回最终回执；用户完成浏览器授权即可自动续行，不等待聊天“已完成”。普通独立login仍保留原提示与交互。登录失败、取消、再次识别失败或记录保存失败均停止；不修改指定.env Key、不为额度/网络或其他401/403恢复，也不因更新Skill自动重登。已停止历史任务的手动凭据修复与新工单操作见errors，不代替运行中的恢复。
+恢复先将首次脱敏错误及run_bl阶段写入可选 `auth_recovery_error`，仍保持RUNNING；保存失败即停止，不清Key或登录。随后 `login_console(mode="resume")` 先检查Windows权限，再通过BL的config set清本工作目录default.api_key，复用官方登录、北京端点设置和本地状态查询。configured=true后复用原job、配置、命令、音频与结果目录；未转换的原录音再次检查SHA，已生成的mono直接复用，再调用一次run_recognition。第二次调用不进入恢复分支，失败即停止。auth_recovery_error始终保留首次错误，后续失败的error带restore_console_auth、retry_input或retry_bl等实际阶段；不因恢复失败而把既有unknown改称not_started。
+
+登录和恢复进度 `WAITING_FOR_LOGIN` 写到 stderr，表示需要用户完成浏览器授权。stdout 保留一份最终 JSON。首次登录由助手等原 `login` 回调成功后执行已确认任务，401 恢复由原 `transcribe` 自动续行。失败、取消或执行记录无法保存时停止。手动修复只更新凭据。
 
 额度与计费失败复用 `error_catalog.json` 和 `explain_cli_error()`：按服务精确码给出免费额度、欠费、预算或实际账单状态的中文说明，不依赖CLI退出码4或HTTP状态推断。Skill从原回执读取原因与原任务编号，具体指引统一见[额度与计费提示](../skills/asr-transcription/references/errors.md#额度与计费提示)。两种认证方式共用此路径，不增加前置查余额、自动调整计费、重试、模型切换或新状态；BL未暴露的错误仍保留未知。
 
@@ -213,9 +219,9 @@ API Key 与任务快照分离。`KeyDisplay.vue` 的局部状态持有密码输�
 | `record_error` | 记录写入失败，磁盘可能滞后于当次回执 |
 | `auth_recovery_error` | 触发一次账号恢复的首次401/InvalidApiKey，恢复后仍保留；后续失败另看error |
 
-成功 JSON 记录写入失败时保留 JSON 并在导出前返回。当前没有补签摘要或恢复成功记录入口。`job-status` 只读本地记录，不查询云端或进程存活。[转写流程](UML.md#07-转写流程)展示各方职责，分别保留编辑会话、执行记录和独立交付边界；保存失败导致的当次回执与磁盘滞后见[图08](UML.md#08-记录保存失败)。具体状态与修复见 [errors.md](../skills/asr-transcription/references/errors.md)。
+成功 JSON 记录写入失败时保留 JSON 并在导出前返回。当前没有补签摘要或恢复成功记录入口。`job-status` 在任务尚未执行时从确认配置返回认证方式和回听开关。新执行记录也保存这两个字段。命令只读本地记录，不查询云端或进程存活。[转写流程](UML.md#07-转写流程)展示各方职责，分别保留编辑会话、执行记录和独立交付边界；保存失败导致的当次回执与磁盘滞后见[图08](UML.md#08-记录保存失败)。具体状态与修复见 [errors.md](../skills/asr-transcription/references/errors.md)。
 
-`jobs [--query TEXT]`由 `list_jobs()` 读取当前工作目录下已发布的任务配置与执行状态，仅返回job_id、audio_name、confirmed_at、status，按确认时间倒序排列。query对录音名或编号作大小写无关的包含匹配；时间描述由Codex核对返回的confirmed_at，多匹配先让用户选择。逐项问题放入issues，其余候选保留；已有执行目录但记录损坏时保留候选并标记OUTCOME_UNKNOWN。查询不读取原转写正文、校对草稿或凭据，不调用BL、不创建目录或另建索引；选定任务后继续使用原review或job-status入口。
+`jobs [--query TEXT]`由 `list_jobs()` 读取当前工作目录下已发布的任务配置与执行状态，仅返回job_id、audio_name、confirmed_at、status，按确认时间倒序排列。完整编号优先直达该任务，其他 query 对录音名或编号作大小写无关的包含匹配；时间描述由Codex核对返回的confirmed_at，多匹配先让用户选择。逐项问题放入issues，其余候选保留；已有执行目录但记录损坏时保留候选并标记OUTCOME_UNKNOWN。查询不读取原转写正文、校对草稿或凭据，不调用BL、不创建目录或另建索引；选定任务后继续使用原review或job-status入口。
 
 ## 文档交付与路径
 
@@ -254,7 +260,7 @@ JSON 与文档默认根均为 `<workspace>/transcriptions/`，可分别选择。
 
 `review --job ID [--port PORT] [--no-browser]` 由CLI进入 `serve_review()`。不知道编号时先用jobs核对已有任务。首次打开通过 `ReviewSession` 核对确认配置、磁盘JSON_READY及原JSON摘要，恢复与该摘要绑定的草稿；没有草稿文件时直接使用原JSON，不创建空草稿。这些条件不满足就停止，不补签原结果或重新识别。回听沿用job_id，不创建新的编辑session_id，不读取模型凭据。
 
-服务绑定127.0.0.1并将port、token、pid写到任务的 `review/connection.json`。`serve_review()`先请求已有连接的描述：任务匹配且未关闭时复用该服务；服务无响应时，只有原PID已确认结束才重新创建，存活或未知时停止并提示检查。`listening`回执包含job_id、url、pid、reused及browser_request，不含token。回听没有转写配置页的两小时期限，使用独立页面在场连接管理最后一个页面离开后的收尾。
+服务绑定127.0.0.1并将port、token、pid写到任务的 `review/connection.json`。`serve_review()`先用受保护的 `GET /api/review?probe=1` 读取 job_id、closed。任务匹配且未关闭时复用该服务；复用探测与关闭共用进程判定。端口不可达且原进程确认退出时允许重新创建或返回已关闭，原进程存活或状态未知时保留错误。`listening`回执包含job_id、url、pid、reused及browser_request，不含token。回听没有转写配置页的两小时期限，使用独立页面在场连接管理最后一个页面离开后的收尾。
 
 普通调用由服务请求系统浏览器开页；仅传入 `--no-browser` 时由Codex在listening回执后请求宿主打开URL。browser_request只说明开页请求结果，不证明用户已看到页面。
 
@@ -267,6 +273,7 @@ JSON 与文档默认根均为 `<workspace>/transcriptions/`，可分别选择。
 | 接口 | 请求与结果 |
 | --- | --- |
 | `GET /api/review` | 返回原模型、文件名、revision、句子/说话人、audio可用性及closed；每句含original_text与original_speaker_id供比较/重置，不返回录音绝对路径或导出信息 |
+| `GET /api/review?probe=1` | 仅返回 job_id 和 closed，供已有服务复用探测 |
 | `GET /api/review/presence` | 保持受保护SSE连接，登记页面在场；服务端通过连接EOF识别离开，不发送周期心跳 |
 | `GET /api/review/audio`、`HEAD /api/review/audio` | 读取当前绑定录音；单段起止、开放结尾或后缀Range返回206及Content-Range，不满足返回416及总字节数；HEAD不发音频正文 |
 | `POST /api/review/save` | revision加可选sentences与speakers；返回ok及已保存revision；旧版本返回409，校验错误422 |
@@ -277,13 +284,13 @@ JSON 与文档默认根均为 `<workspace>/transcriptions/`，可分别选择。
 
 ### 保存与独立导出
 
-句子编号、音轨和时间来自原JSON；只允许修改原有句子的text、speaker_id，以及非负整数说话人编号对应的name。空姓名沿用原编号标签，None表示未标注。描述中的original_text与original_speaker_id始终来自原JSON；单句重置把这两个原值提交给现有save，不增加重置接口，也不改变统一说话人姓名。`ReviewSession`在锁内检查revision、合并本批改动，先原子保存 `draft.json`，成功后才更新内存和版本；仅正文、归属或姓名变化递增revision，无实际改动不递增。草稿保存source_sha256、revision、句子改动、姓名及可选重选音频路径，原JSON与确认配置保持不变。重选录音只保存新路径，保留服务端最新文字内容及revision，前端只接收audio，不能借此更新旧页面的文字版本。每次保存覆盖最新草稿，不保存逐次编辑历史；草稿无自动到期清理，关闭服务仅移除连接信息。恢复依赖原任务文件及原JSON，和是否导出无关。
+句子编号、音轨和时间来自原JSON；只允许修改原有句子的text、speaker_id，以及非负整数说话人编号对应的name。原说话人保留默认空名时不写入新版本。新增编号即使未命名也要保存。空姓名沿用原编号标签，None表示未标注。描述中的original_text与original_speaker_id始终来自原JSON；单句重置把这两个原值提交给现有save，不增加重置接口，也不改变统一说话人姓名。`ReviewSession`在锁内检查revision、合并本批改动，先原子保存 `draft.json`，成功后才更新内存和版本；仅正文、归属或姓名变化递增revision，无实际改动不递增。草稿保存source_sha256、revision、句子改动、姓名及可选重选音频路径，原JSON与确认配置保持不变。重选录音只保存新路径，保留服务端最新文字内容及revision，前端只接收audio，不能借此更新旧页面的文字版本。每次保存覆盖最新草稿，不保存逐次编辑历史；草稿无自动到期清理，关闭服务仅移除连接信息。恢复依赖原任务文件及原JSON，和是否导出无关。
 
-前端 `useReview` 用800ms延迟及失焦触发串行保存；保存期间的新输入保留为下一批，不被旧回执覆盖。失败后保留输入、停止自动保存，用户可明确重试；409冲突要求先保留输入并重新读取。导出与重选录音先等待同一保存队列成功，再发对应请求。直接关闭浏览器标签页不会替用户完成保存；未保存或保存中通过标准beforeunload提示。
+前端按连续的原句序号定位待保存的句子，只遍历修改项。`useReview` 用800ms延迟及失焦触发串行保存；保存期间的新输入保留为下一批，不被旧回执覆盖。失败后保留输入、停止自动保存，用户可明确重试；409冲突要求先保留输入并重新读取。导出与重选录音先等待同一保存队列成功，再发对应请求。直接关闭浏览器标签页不会替用户完成保存；未保存或保存中通过标准beforeunload提示。
 
 导出请求先检查revision，再通过共享PathPicker打开目录窗口，由用户在系统窗口中选择或取消。前端只为本次请求生成picker_id，不保存独立的选择等待状态，也不提供回听专用取消接口。初始目录从配置中的documents逐级向上查找最近可用目录，原盘也不可用时回退工作目录，不读取历史导出路径或预先创建文档目录。取消返回cancelled=true，不生成文件。用户选定目录后再次核对会话、revision及导出占用，才冻结已保存内容快照，锁外复用 `export_documents(..., review_directory=selected)`。窗口等待期间其他页面保存了新版本时，旧请求被拒绝，不导出混合内容。
 
-三个writer共用合并后的Transcript；`Sentence.speaker_name`只用于输出人工姓名，原结果解析仍保留原编号。校验稿按上节任务命名规则直接写到选定目录，原documents及原JSON保持。当次回执含各已处理格式的实际结果，前端全部成功时显示一次短提示，部分或全部失败显示告示；不把回执存入稿件或更新本页文字revision。其他页面在导出期间保存的修改仍受后续save版本检查保护。
+三个writer共用合并后的Transcript；`Sentence.speaker_name`只用于输出人工姓名，原结果解析仍保留原编号。校验稿按上节任务命名规则直接写到选定目录，原documents及原JSON保持。当次回执含各已处理格式的实际结果，前端全部成功时显示一次短提示，部分或全部失败在同一告示区列出格式与双语原因；不把回执存入稿件或更新本页文字revision。其他页面在导出期间保存的修改仍受后续save版本检查保护。
 
 `job-status`在ASR执行状态之外附加review，只返回已保存草稿的revision或读取问题，不启动回听、不返回正文，也不读取导出信息。页面未保存的改动不在磁盘查询结果中；查询不能说明用户是否已经导出、移动或修改成品。
 
@@ -291,7 +298,7 @@ JSON 与文档默认根均为 `<workspace>/transcriptions/`，可分别选择。
 
 打开回听时依次尝试草稿记录的重选路径、配置中的原位置、已有 `execution/mono.flac`、已有 `review/playback.mp3`。重选文件核对大小及SHA-256，原位置核对确认时的文件属性；同一路径只尝试一次，避免重选摘要检查失败后降级为属性检查。恢复只复用已有文件，不增加转码或缓存。全部不可读时仍显示校对内容并要求重选原录音。已绑定文件每次读取核对路径、大小、mtime与文件身份；同内容文件移动后可以重选，其他录音会被拒绝。
 
-浏览器播放当前绑定的录音或已有副本。当前绑定不是已生成的播放副本，且浏览器明确不支持或解码失败时，前端先用同一端点HEAD核实可读，再请求一次 `prepare-audio`；网络失败不触发转码。`prepare_playback()`使用现有PyAV将第一音轨转成完整MP3，经临时文件、源文件属性检查和媒体探测后发布；不逐句生成文件。底部普通播放连续进行，行内“回听本句”从原开始时间播放到结束时间暂停，没有连续模式开关。进度条拖动值与音频实际位置分开，释放后才seek；暂停时seek也更新当前句高亮。滚动跟随响应实际currentIndex变化及重新开启跟随，正文编辑期间不滚动。
+浏览器播放当前绑定的录音或已有副本。当前绑定不是已生成的播放副本，且浏览器明确不支持或解码失败时，前端先用同一端点HEAD核实可读，再请求一次 `prepare-audio`；网络失败不触发转码。`prepare_playback()`使用现有PyAV将第一音轨转成完整MP3，经临时文件、源文件属性检查和媒体探测后发布；不逐句生成文件。播放按开始时间和累计最晚结束时间定位，原稿显示和保存顺序保持不变。点选单句优先播放对应编号。同一句内的时钟刷新复用正文渲染。底部普通播放连续进行，行内“回听本句”从原开始时间播放到结束时间暂停，没有连续模式开关。进度条拖动值与音频实际位置分开，释放后才seek；暂停时seek也更新当前句高亮。滚动跟随响应实际currentIndex变化及重新开启跟随，正文编辑期间不滚动。
 
 前端通过EventSource保持 `/api/review/presence`，服务端等待socket EOF并统计活动页面；这不是周期HTTP请求或心跳。短暂断线由浏览器自动重连，页面保留当前输入，不增加手动重连按钮或重新GET稿件。presence只表示页面在场，连接错误不代替保存结果；实际保存失败仍沿saveError保留输入并等待用户重试。最后一个页面断开后启动10秒宽限计时，期间任何页面重连会取消计时，另有页面连接时不安排退出。到期仍无人连接才关闭会话及服务；刷新短暂断开可继续原会话，网络中断超过宽限期也可能触发收尾。页面离开时关闭在场连接，重连不代替校对保存。
 
@@ -307,7 +314,7 @@ JSON 与文档默认根均为 `<workspace>/transcriptions/`，可分别选择。
 
 `update_skill()`中的下载包装为版本查询和轻量ZIP下载共用两次额外重试预算，只重发当前失败的请求；已完成的查询不因ZIP下载失败而重跑。每个请求仍使用30秒超时，两次重试按整个操作的使用顺序分别等待1秒、2秒，并向stderr报告进度。可重试范围是URL网络错误、连接/超时错误、响应提前断开的IncompleteRead，以及HTTP 408、429、5xx；TLS证书验证失败及其他HTTP状态不重试。发布JSON/版本资料、包大小、SHA-256、清单、CRC校验在下载包装之外，覆盖/恢复也不进入重试。预算耗尽或遇到不可重试问题后沿原失败与回退路径处理，继续当前请求仍以repair_required为准。
 
-最终日检记录保存失败通过 `record_error` 单独返回，保留本次实际状态及安装版本；已发布的新清单是文件更新完成的依据。下次遇到残留 `applying` 但清单已是目标版本时，当天缓存按已完成更新解释。回执提供版本、结果和必要错误；仅实际 `updated` 附带目标版本的 `release_url` 与 `release_notes`，正文直接取同一次Release响应的body，缺失则为空字符串，不增加网络请求。当日缓存移除这两个展示字段，避免反复提示。
+最终日检记录保存失败通过 `record_error` 单独返回，保留本次实际状态及安装版本；已发布的新清单是文件更新完成的依据。下次遇到残留 `applying` 但清单已是目标版本时，当天缓存按已完成更新解释。回执提供版本、结果和必要错误；仅实际 `updated` 附带目标版本的 `release_url` 与 `release_notes`，正文直接取同一次Release响应的body，缺失则为空字符串，不增加网络请求。这两个字段仅在日检结果写入后附到本次回执。更新与业务命令均以 ASCII 转义输出公共 JSON，磁盘文件与网页使用 UTF-8。
 
 Codex在更新和本工作目录依赖准备成功后，根据Release正文用用户语言简述两三条变化并给出处，作为进度消息继续原任务；只要求更新时再结束回复。正文作为变更资料，不能授权执行额外操作。正文不可用不改变更新结果，仍提供版本链接。旧更新器完成覆盖后仍返回旧格式，故仅在回执缺少新增字段或手动ZIP更新时，按安装清单定位对应Release读取说明，同样不增加确认或终止在途进程。
 
@@ -331,13 +338,17 @@ Codex在更新和本工作目录依赖准备成功后，根据Release正文用�
 
 页面使用 Vue 3、TypeScript、Element Plus。优先复用公开 props、插槽和默认交互；卡片、输入、表格、滚动、摘要、按钮、结果及图标由组件库承担。CSS 负责布局、响应式和有限主题差异，避免复制组件交互。
 
+品牌栏只展示产品名、版本和外观选项。录音转写标题旁显示当前填写或预览步骤。窗口变窄时先省略标题尾部，悬停可读全称，步骤保持同一行。`aria-current=step` 标记当前步。填写页从标题直接进入录音卡片，复制指引放在预览页。
+
 品牌旁的版本号使用Element Plus ElText的small/info样式，与MemoFlow放在同一行内文本容器中按字体基线对齐，仅保留局部水平间距。Runtime.skill_version只读取当前skill-manifest.json中的version；Session创建时保存该值，description通过既有/api/session返回skill_version: string|null。源码目录缺少发行清单时返回null并显示开发版。版本不进入转写任务配置、业务授权或浏览器持久偏好，展示不触发额外请求或表单重建。
 
 偏好只保存当前来源下的界面语言与主题；随机端口变化时不保证跨会话继承。界面切换不改变表格、滚动位置、预览版本、音频语言、地域或输出文档格式。网页错误及警告使用 `LocalizedText={zh,en}`，动态参数在后端一次生成两种文字，页面按当前语言呈现，无需重发请求或重新校验。HTTP 的界面语言只用于原生窗口、模板示例等当次呈现；CLI 异常仍为可打印文本。首页设置 HttpOnly、SameSiteStrict Cookie；URL 和前端状态不持有连接令牌。
 
-音频使用大块 `ElButton` 打开原生文件窗口，规格说明位于框内；选中反馈使用绿色文件图标与 success 标签，选择框保持中性背景；等待使用原生 v-loading 遮罩。Excel 使用 `ElUpload` 的按钮入口在内存导入，与下载模板并排。热词编辑使用 `ElTable` 与 `ElInput`，表尾添加入口使用公开的 `append` 插槽。错误标红通过 `row-class-name`；组件原有聚焦、禁用、滚动和主题行为保持一致。
+音频使用大块 `ElButton` 打开原生文件窗口，规格说明位于框内；选中反馈使用绿色文件图标与 success 标签，选择框保持中性背景；等待使用原生 v-loading 遮罩。Excel 使用 `ElUpload` 的按钮入口在内存导入，与下载模板并排。热词编辑使用 `ElTable` 与 `ElInput`，热词列占剩余宽度，权重列固定 88px，表尾添加入口使用公开的 `append` 插槽。错误说明在同一行的热词列显示，`aria-describedby` 将原因关联到各自的输入框。填写页和预览页共用热词表样式，表头与普通行悬停分别使用浅、深两级填充色。错误行通过 `row-class-name` 单独设置红色底色及悬停色。
 
 界面成功反馈使用组件 success 类型，规则链接使用 primary 类型，错误与警告使用红色。页面与卡片、输入区通过 Element Plus 的背景和填充变量区分；提示条和错误条与卡片共用同一个主列容器，保持边缘对齐。
+
+界面基础字号 14px。中英文共用系统字体栈，西文优先 Segoe UI，中文优先 Noto Sans SC，缺少时回退到 Microsoft YaHei UI 或微软雅黑。字体组合依据用户提供的桌面端截图和本机 Edge 字形对照选定，不打包或远程加载字体。卡片标题沿用 Element Plus 线性图标。错误用红色轮廓淡入，回听切句只过渡背景与边框，尊重系统的减弱动态效果设置。
 
 当前灰阶参考 [OpenAI Apps SDK UI 原色](https://github.com/openai/apps-sdk-ui/blob/0f00143c7a639906f1621fe58e1b6be7b5bea46d/src/styles/variables-primitive.css)与[语义色](https://github.com/openai/apps-sdk-ui/blob/0f00143c7a639906f1621fe58e1b6be7b5bea46d/src/styles/variables-semantic.css)，以及 [Codex 公开外观示例](https://learn.chatgpt.com/docs/reference/settings#appearance)。页面、卡片、输入区使用中性灰，通过 Element Plus 背景、文本与边框变量映射；蓝色链接、绿色成功提示和红色错误保留明确语义。此处只参考公开色板，未引入 OpenAI 的 React 组件、字体或图标资源。
 
@@ -345,15 +356,15 @@ Codex在更新和本工作目录依赖准备成功后，根据Release正文用�
 
 全局提示与字段卡片由同一个主列控制宽度。配置页初次加载失败时进入unavailable；已打开页面的事件连接中断则保留原phase、表单、API Key输入、预览及操作，由EventSource自动重连。连接状态只用于恢复提示，不作为HTTP可用性判断；各请求仍由后端检查并沿原错误处理，不额外GET会话或重建表单。cancelled／expired／handed_off保持独立终态说明，收到终态或卸载后关闭连接。
 
-回听路由 `/review` 使用独立 `ReviewApp.vue`，复用转写页的page-shell、AppHeader、语言和主题。主标题为“回听校对”；录音名以纯文本放在“说话人名称”按钮之前，两项顶部操作等宽等高。播放器保留在弹性工作区底部，播放/暂停使用32px方形按钮内的基本图形。中间阅读区使用共享8px圆角，滚动区域外上下各留24px，逐句使用ElCard无阴影圆角卡片，卡片间隔8px，内边距上下8px、左右16px（窄屏12px）。正文14px、1.7倍行距，阅读与编辑共用文字边距和尺寸；焦点使用原生textarea的preventScroll避免进入编辑时跳动。时间、说话人和重置附在对应句子。时间使用Clock图标的无边框按钮，当前句时间仅加粗，文字颜色保持。
+回听路由 `/review` 使用独立 `ReviewApp.vue`，复用转写页的page-shell、AppHeader、语言和主题。主标题为“回听校对”；页面右侧显示校对稿的本机保存状态和操作。宽屏的“说话人名称”和“导出校验稿”等宽等高，窄屏用用户图标打开说话人管理，保留完整导出按钮。标题优先省略，空间仍不足才把操作组整体换行。播放器首行并排显示文件名和当前时间／总时长，下面依次是进度条和控制区。名字过长时截短主体，保留扩展名，悬停查看全名。播放器保留在弹性工作区底部，播放/暂停使用32px方形按钮内的基本图形。阅读区四边留白共用一个值，桌面为 24px，宽度不超过 700px 时为 12px。上下留白在滚动区域外。逐句卡片使用可用宽度，间隔 12px，内边距上下 8px、左右 16px（窄屏 12px）。说话人与正文靠左对齐。非活动句的姓名按钮和按需挂载的 ElSelect 均宽 96px。长姓名平时省略，当前播放句或正在编辑正文的句子自动展开姓名，空间有限时换行。时间按钮左右各留 8px。正文 14px、行高 24px，阅读与编辑共用上下 4px、左右 8px 的内边距。聚焦时使用原生 textarea 的 preventScroll 保持位置。修改后显示该句的重置按钮，窄屏时使用带提示的图标。时间使用Clock图标的无边框按钮，当前句时间加粗并保留原色。说话人姓名仅在播放中临时加粗，切句或暂停后恢复。
 
-正文或说话人归属与原值不同时，段落显示绿色改动底色与绿色标记；当前播放句使用蓝色高亮，两种状态同时存在时保留蓝色播放高亮和绿色改动标记。单句可重置原值；底部“跟随当前句”旁的“下一处修改”使用无图标的有框按钮，按原句顺序循环定位，暂停播放后聚焦目标正文，没有修改时禁用。该导航只保存本页定位序号，不增加接口或任务状态。点击正文时使用[标准文字定位接口](https://developer.mozilla.org/en-US/docs/Web/API/Document/caretPositionFromPoint) `Document.caretPositionFromPoint()` 定位点击的文字位置，再进入原位编辑；无法取得对应位置或键盘进入时使用文本末尾。滚动跟随在正文编辑时不移动页面，说话人姓名在集中对话框编辑。
+正文或说话人归属与原值不同时，段落以绿色底色和重置按钮表示修改，并通过 aria-description 提供读屏说明。当前播放句用蓝色背景和边框高亮，仍保留重置操作。单句可重置原值；底部“跟随当前句”旁的“下一处修改”使用无图标的有框按钮，按原句顺序循环定位，暂停播放后聚焦目标正文，没有修改时禁用。该导航只保存本页定位序号，不增加接口或任务状态。点击正文时使用[标准文字定位接口](https://developer.mozilla.org/en-US/docs/Web/API/Document/caretPositionFromPoint) `Document.caretPositionFromPoint()` 定位点击的文字位置，再进入原位编辑；无法取得对应位置或键盘进入时使用文本末尾。滚动跟随在正文编辑时不移动页面，说话人姓名在集中对话框编辑。
 
 说话人对话框使用 `ElScrollbar`，列表高度上限为 `min(360px, 50vh)`；标题、说明和底部新增/完成按钮位于滚动区外。新增仍调用原 `useReview.addSpeaker()`，等待Vue更新后滚到列表末项并聚焦新增名称输入，焦点使用preventScroll避免移动外层页面；自动保存逻辑保持。
 
-回听页在录音名旁以ElText小字显示“保存中”或“已保存”；本次导出成功使用ElMessage短提示，失败沿已有告示呈现，不缓存导出状态。提示区只在加载、音频转换、连接中断或错误等需要说明时出现。导出期间播放器继续响应播放和暂停。音频重选失败且录音仍不可用时保留重选入口，用户直接在系统窗口选择或取消，不增加页面等待/取消操作。不以播放或导出结果代表稿件保存完成。
+回听页在右侧操作区用 ElText 显示“正在保存…”或“已保存”。本次导出成功使用ElMessage短提示，失败沿已有告示呈现，不缓存导出状态。提示区只在加载、音频转换、连接中断或错误等需要说明时出现。导出期间播放器继续响应播放和暂停。音频重选失败且录音仍不可用时保留重选入口，用户直接在系统窗口选择或取消，不增加页面等待/取消操作。不以播放或导出结果代表稿件保存完成。
 
-Vite 将前端构建到 Skill 的 `scripts/asr_runtime/static/`，交付 index.html、app.js、app.css、favicon.svg 和第三方许可。用户不需要前端构建环境。开发 Node 要求由根 package.json 的 `^20.19.0 || >=22.12.0` 约束；Skill 使用固定 Node 24.21.0，满足该条件。具体环境前提与验证命令统一见下节。
+Vite 将前端构建到 Skill 的 `scripts/asr_runtime/static/`，交付 index.html、app.js、app.css、favicon.svg 和第三方许可。用户不需要前端构建环境。开发 Node 要求由根 package.json 的 `>=22.12.0` 约束；Skill 使用固定 Node 24.21.0，满足该条件。具体环境前提与验证命令统一见下节。
 
 ## 开发与验证
 
@@ -388,19 +399,25 @@ npm ci
 
 识别和上传合约的本机服务共用`tests.support.create_fetch_test_server()`，使用系统分配的空闲端口并跳过WHATWG Fetch禁止端口；弃用监听在选定或绑定失败后释放。测试失败摘要包含实际接口，绑定错误直接报告。这是测试资源选择，不改变BL调用次数或生产网络。登录合约以完整URL、实际凭据落盘和独立状态查询验证成功，不要求CLI退出前同进程模拟浏览器已收到响应。
 
-按变更范围选择检查，完整发布复核采用：
+日常修改按受影响的业务路径选择测试。发布复核先构建当前前端，再检查实际交付的静态资源和安装包。`build:web` 已包含 Vue 类型检查。
 
 ```powershell
-& $pythonPath -X utf8 -m unittest discover -s tests -t . -q
-& $pythonPath -X utf8 -m mypy
-npm run check:web
 npm run test:web
 npm run build:web
+& $pythonPath -X utf8 -m unittest discover -s tests -t . -q
+& $pythonPath -X utf8 -m mypy
 npm run test:browser
 & $pythonPath -X utf8 scripts/check_docs.py
 npm run check:uml
-npm run render:uml
 ```
+
+只在图稿或主题变化时按 [UML 渲染说明](UML.md#统一渲染) 重绘受影响的图。修改调用顺序或状态含义时，先对照实际代码判断哪些图需要改动。
+
+### 测试保留与退役
+
+按当前可观察行为判断测试价值。接口或控件已经移除，且没有仍需保护的兼容行为时，删除仅断言旧名字不存在的测试。多个用例覆盖同一结果时，把独有断言并入最接近用户操作的用例。旧实现通过 Git 历史查阅，例如 `git show 6a9c8c2:tests/test_web.py`。测试目录只保留现行用例。
+
+仍有用户持有的旧任务、草稿、历史文件及升级前工作目录属于现行输入。凭据隔离、授权、跨版本升级、写入中断和重复提交等行为有独立风险，按实际边界留测。版本号仅用作比较样本时，不需要在每次发布后改写。
 
 浏览器测试使用仓库`.venv`和构建后的静态资源，所以先构建。UML生成方法与主题见[图稿说明](UML.md)。文档检查验证本仓库使用的相对文件和章节链接，不检查外网可用性。Skill格式可使用当前Codex提供的`skill-creator/scripts/quick_validate.py`，传入`skills/asr-transcription`；PyYAML来自上述开发依赖，校验器不复制进仓库。格式通过还须通过入口场景推演，不能代替实际流程检查。
 
@@ -428,9 +445,9 @@ Python始终使用`--no-cache-dir`，本项目只清理自己保存的.runtime/w
 
 Python 安装器继续按锁定版本准备依赖。先并行采样 PyPI 与阿里云镜像同一 pip wheel 前缀，排序只是当时短时吞吐，不保证全程速度。pip 自行处理有限连接重试、下载恢复与摘要检查；每阶段每源至多启动一次下载，最终失败才换源。完整 wheel 保存在私有目录，本机安装使用 `--no-index`。
 
-首次安装 BL 时，`rank_npm_registries()` 复用 `_sample_download()` 比较 npm 官方源与 npmmirror 的固定 BL 包前缀。正文采样窗口从响应就绪后开始，评分包含连接等待。`_install_bailian()` 按顺序每源至多调用一次原生 `npm ci`，由 `--registry` 切换下载位置，保留锁定版本及 integrity；`fetch-retries=2` 与 `prefer-offline` 分别交给 npm 处理有限重试和缓存复用。正常下载没有额外总时限。
+安装或升级 BL 时，`rank_npm_registries()` 复用 `_sample_download()` 比较 npm 官方源与 npmmirror 的固定 BL 包前缀。正文采样窗口从响应就绪后开始，评分包含连接等待。`_install_bailian()` 按顺序每源至多调用一次原生 `npm ci`，由 `--registry` 切换下载位置，保留锁定版本及 integrity；`fetch-retries=2` 与 `prefer-offline` 分别交给 npm 处理有限重试和缓存复用。正常下载没有额外总时限。
 
-BL 安装资源只有 `scripts/bailian/package.json` 与 `package-lock.json`，由 npm 下载官方 `2.14.0` 包及锁定依赖。安装检查要求当前固定版本；版本不匹配时按 [错误说明](../skills/asr-transcription/references/errors.md#常见问题处理)仅重新安装工作目录的 BL，凭据及任务位于独立目录。两个发行包均使用同一套官方依赖锁。
+两个发行包都用 `scripts/bailian/package.json` 与 `package-lock.json` 固定 BL 2.28.0。`bootstrap` 识别受管旧版目录，核对清单、锁、安装版本、入口和目录归属。先在同级临时目录完成 npm 安装和入口版本核验，再移开原件并切换。安装失败时原目录保留，切换失败时恢复原件。其他来源、残缺目录或版本比目标更高时提示[人工核对](../skills/asr-transcription/references/errors.md#常见问题处理)。账号配置与任务分开保存。
 
 `run_installer()` 可将 stdout 写入调用方持有的临时文件，stderr 仍逐行写入安装日志和进度。BL 安装从 npm `--json` 的 `error.code` 判断是否换源：已识别连接、请求/正文超时、404/408/429/5xx、下载校验错误可以切换；权限、磁盘、锁冲突、未知错误或无法解析的结果立即停止。临时 JSON 关闭后删除，无需新的持久状态或日志解析器。第二次 ci 重建的是本次新安装目录，已有冲突安装仍由 bootstrap 在开始前拒绝。两源失败保留 bootstrap.log；缓存复用不等于文件断点续传，这些策略不扩展为云端转写重试。
 

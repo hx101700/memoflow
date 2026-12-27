@@ -17,6 +17,7 @@ import webbrowser
 
 from .application.review import ReviewSession, ReviewConflict
 from .application.rules import ValidationError
+from .models import DeliveryReport
 from .utils.environment import Runtime, SetupError, process_is_running
 from .utils.files import write_json_atomic
 from .utils.i18n import language_scope, localize
@@ -99,6 +100,22 @@ def audio_range(value: str | None, size: int) -> tuple[int, int]:
     return start, end
 
 
+def _export_response(delivery: DeliveryReport) -> dict[str, object]:
+    """为回听页面提供本次导出失败的双语原因，保留命令行原始回执。"""
+    files: dict[str, object] = {}
+    for extension, item in delivery["files"].items():
+        if item["status"] == "READY":
+            files[extension] = item
+            continue
+        files[extension] = {"status": "FAILED", "message": localize(item["message"])}
+    result = dict[str, object](delivery, files=files)
+    if not files:
+        interrupted = delivery.get("error_type") == "KeyboardInterrupt"
+        result["message"] = localize("本次导出已中断，校对内容已保留。" if interrupted else
+                                     "无法使用此文件夹，请选择有写入权限的其他位置。")
+    return result
+
+
 def create_review_server(runtime: Runtime, job_id: str, port: int = 0) -> ReviewServer:
     """打开已完成任务的校验用例并注册受保护的本机接口。"""
     session = ReviewSession(runtime, job_id)
@@ -177,7 +194,8 @@ def create_review_server(runtime: Runtime, job_id: str, port: int = 0) -> Review
         def do_GET(self) -> None:
             """读取校验页面、当前草稿及本任务音频。"""
             with language_scope(self.headers.get("Accept-Language", "zh-CN")):
-                path = urlsplit(self.path).path
+                url = urlsplit(self.path)
+                path = url.path
                 static = {**STATIC_ROUTES, "/review": STATIC_ROUTES["/"]}
                 if not self.allowed(authenticated=path not in static):
                     return
@@ -186,7 +204,7 @@ def create_review_server(runtime: Runtime, job_id: str, port: int = 0) -> Review
                         name, content_type = static[path]
                         self.send(200, (STATIC / name).read_bytes(), content_type, cookie=path in ("/", "/review"))
                     elif path == "/api/review":
-                        self.json(200, session.description())
+                        self.json(200, session.description(probe=url.query == "probe=1"))
                     elif path == "/api/review/audio":
                         self.send_audio()
                     elif path == "/api/review/presence":
@@ -221,7 +239,10 @@ def create_review_server(runtime: Runtime, job_id: str, port: int = 0) -> Review
                     if path == "/api/review/save":
                         self.json(200, session.save(payload))
                     elif path == "/api/review/export":
-                        self.json(200, session.export(payload))
+                        result = session.export(payload)
+                        if not result["cancelled"]:
+                            result["delivery"] = _export_response(cast(DeliveryReport, result["delivery"]))
+                        self.json(200, result)
                     elif path == "/api/review/select-audio":
                         self.json(200, session.select_audio(payload.get("picker_id")))
                     elif path == "/api/review/prepare-audio":
@@ -243,12 +264,10 @@ def create_review_server(runtime: Runtime, job_id: str, port: int = 0) -> Review
                 except (ValueError, TypeError):
                     self.json(400, {"ok": False, "error": localize("请求格式不正确。")})
 
-    directory = job_directory(runtime, job_id) / "review"
-    directory.mkdir(exist_ok=True)
     server = ReviewServer(("127.0.0.1", port), Handler, bind_and_activate=False)
     server.session = session
     server.token = secrets.token_urlsafe(32)
-    server.connection_path = directory / "connection.json"
+    server.connection_path = job_directory(runtime, job_id) / "review/connection.json"
     try:
         server.server_bind()
         server.server_activate()
@@ -275,12 +294,12 @@ def _connection(runtime: Runtime, job_id: str) -> dict[str, object] | None:
         raise SetupError("无法读取本次校验页面的连接记录，请检查任务目录。") from error
 
 
-def _request(info: dict[str, object], *, close: bool) -> dict[str, object]:
-    """通过现有服务的私有令牌查询或关闭校验页面。"""
+def _request(info: dict[str, object], *, close: bool) -> dict[str, object] | None:
+    """通过私有令牌探测或关闭服务，断连且原进程已确认退出时返回空。"""
     origin = f"http://127.0.0.1:{info['port']}"
     connection = http.client.HTTPConnection("127.0.0.1", cast(int, info["port"]), timeout=15)
     try:
-        connection.request("POST" if close else "GET", "/api/review/close" if close else "/api/review",
+        connection.request("POST" if close else "GET", "/api/review/close" if close else "/api/review?probe=1",
                            body=b"{}" if close else None, headers={"Origin": origin,
                            "Content-Type": "application/json", "X-ASR-Token": cast(str, info["token"])})
         response = connection.getresponse()
@@ -288,6 +307,10 @@ def _request(info: dict[str, object], *, close: bool) -> dict[str, object]:
         if response.status != 200 or not isinstance(payload, dict):
             raise SetupError("校验页面未完成本次操作，请检查原服务。")
         return cast(dict[str, object], payload)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        if process_is_running(cast(int, info["pid"])) is False:
+            return None
+        raise SetupError("原校验进程仍在运行或状态不明，请先检查原服务。") from error
     finally:
         connection.close()
 
@@ -295,12 +318,11 @@ def _request(info: dict[str, object], *, close: bool) -> dict[str, object]:
 def control_review(runtime: Runtime, job_id: str) -> dict[str, object]:
     """结束该任务的活动校验服务，保留已保存的草稿和文件。"""
     info = _connection(runtime, job_id)
-    if info is None:
-        return {"closed": True, "job_id": job_id}
-    try:
-        return {**_request(info, close=True), "job_id": job_id}
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        raise SetupError("未取得结束校验回执，请检查原服务；已保存草稿保留。") from error
+    if info is not None:
+        response = _request(info, close=True)
+        if response is not None and response.get("closed") is not True:
+            raise SetupError("未取得结束校验回执，请检查原服务；已保存草稿保留。")
+    return {"closed": True, "job_id": job_id}
 
 
 def serve_review(runtime: Runtime, job_id: str, *, port: int = 0, open_browser: bool = True) -> None:
@@ -308,16 +330,13 @@ def serve_review(runtime: Runtime, job_id: str, *, port: int = 0, open_browser: 
     info = _connection(runtime, job_id)
     server: ReviewServer | None = None
     if info is not None:
-        try:
-            existing = _request(info, close=False)
-            if existing.get("job_id") != job_id:
-                raise SetupError("活动校验页面与任务编号不符。")
-            if existing.get("closed"):
-                raise SetupError("原校验页面正在结束，请等待原进程退出后重新打开。")
-        except (OSError, ValueError, http.client.HTTPException):
-            if process_is_running(cast(int, info["pid"])) is not False:
-                raise SetupError("原校验进程仍在运行或状态不明，请先检查原服务。")
+        existing = _request(info, close=False)
+        if existing is None:
             info = None
+        elif existing.get("job_id") != job_id:
+            raise SetupError("活动校验页面与任务编号不符。")
+        elif existing.get("closed") is not False:
+            raise SetupError("原校验页面正在结束，请等待原进程退出后重新打开。")
     if info is None:
         server = create_review_server(runtime, job_id, port)
         info = {"port": server.server_port, "pid": os.getpid()}

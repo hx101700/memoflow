@@ -58,7 +58,7 @@ class PipDownloadContractTests(RuntimeTestCase):
         super().setUpClass()
         cls.python = CONTRACT_WORKSPACE / ".asr-transcription/.venv/Scripts/python.exe"
         if not cls.python.is_file():
-            raise unittest.SkipTest("请先在.runtime/skill-contract-workspace完成bootstrap，以提供真实pip。")
+            raise unittest.SkipTest(f"请先在 {CONTRACT_WORKSPACE} 完成 bootstrap，以提供真实 pip。")
         runtime = Runtime(CONTRACT_WORKSPACE, SKILL_ROOT)
         result = run_process(runtime, [str(cls.python), "-I", "-X", "utf8", "-m", "pip", "--version"])
         if result.returncode or not result.stdout.startswith(f"pip {PIP_VERSION} "):

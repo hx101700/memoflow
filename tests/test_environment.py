@@ -201,6 +201,7 @@ class EnvironmentTests(RuntimeTestCase):
             "DASHSCOPE_API_KEY": "synthetic-key",
             "DASHSCOPE_BASE_URL": "https://example.invalid",
             "BAILIAN_WORKSPACE_ID": "another-workspace",
+            "BAILIAN_PRE": "1",
             "BAILIAN_ACCESS_KEY_ID": "synthetic-bailian-id",
             "BAILIAN_ACCESS_KEY_SECRET": "synthetic-bailian-secret",
             "BAILIAN_SECURITY_TOKEN": "synthetic-bailian-token",
@@ -412,19 +413,6 @@ class EnvironmentTests(RuntimeTestCase):
         """验证工作区未安装 BL 时返回安装错误。"""
         with self.assertRaises(SetupError):
             bl_command(self.runtime, ["--version"])
-
-    def test_bl_command_includes_quiet_output_option(self):
-        """验证BL命令携带quiet参数。"""
-        self.runtime.bl_entry.parent.mkdir(parents=True)
-        self.runtime.bl_entry.touch()
-        manifest = self.runtime.path(".tools/bailian/node_modules/bailian-cli/package.json")
-        manifest.write_text(json.dumps({"version": BAILIAN_VERSION}), encoding="utf-8")
-        with patch("asr_runtime.utils.bailian.find_node", return_value=self.runtime.node_entry) as find:
-            command = bl_command(self.runtime, ["speech", "recognize", "--dry-run"])
-        find.assert_called_once_with(self.runtime)
-        self.assertEqual(command[0], str(self.runtime.node_entry))
-        self.assertIn("--quiet", command)
-        self.assertEqual(command[1], str(self.runtime.bl_entry))
 
     def test_bootstrap_requires_lock_before_installing(self):
         """验证安装前必须存在依赖锁。"""

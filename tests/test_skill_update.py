@@ -498,6 +498,7 @@ class SkillUpdateTests(unittest.TestCase):
             cached = update.update_skill(self.skill)
         self.assertEqual(report["status"], "updated")
         self.assertEqual(report["release_notes"], notes)
+        self.assertNotIn("release_notes", json.loads((self.skill / update.STATE).read_bytes())["report"])
         self.assertEqual(report["release_url"], "https://github.com/hx101700/memoflow/releases/tag/v0.1.2")
         self.assertEqual(cached["status"], "checked_today")
         self.assertNotIn("release_notes", cached)

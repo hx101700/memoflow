@@ -33,6 +33,16 @@ else 本次取得执行占用
     T->>J: result_path(config)取得确认的目标位置
     T->>L: bailian.recognition_arguments(config, prepared, destination)
     T->>L: bailian.prepare_command()准备参数和凭据环境
+    opt 账号模式
+        T->>L: ensure_console_endpoint()核对工作区配置
+        opt 已有配置且北京地址尚未固定
+            L->>B: config set固定北京地址
+        end
+        break 配置损坏或地址更新失败
+            T->>J: 保留原记录，保存STOPPED / not_started
+            T-->>C: 说明原因，未上传
+        end
+    end
     Note over T,L: 热词由json.dumps生成JSON参数<br/>上下文是单个argv元素：--context=原文<br/>以--开头的原文仍按选项值传递；subprocess处理Windows参数引用<br/>shell=false；识别命令只准备一次
     opt requires_mono为true
         T->>L: media.convert_to_mono(source, mono.flac, 已确认AudioInfo)
@@ -47,7 +57,11 @@ else 本次取得执行占用
     loop 最多两次识别调用；成功即结束，仅首次账号恢复成功后续跑
         T->>L: run_recognition(runtime, command, private_values)<br/>首次phase=run_bl，续跑phase=retry_bl
         L->>B: Popen(PreparedCommand.argv / env)
-        Note over L,B: 每次识别：timeout 3600、poll-interval 5<br/>本机BL进程上限7500秒
+        Note over L,B: 指定Key从.env读取，--base-url指定北京地址<br/>账号模式使用default Profile的北京地址<br/>每次识别timeout 3600、poll-interval 5，本机BL进程上限7500秒
+        opt 账号模式仅有国内北京控制台会话
+            B->>A: 上传前请求创建普通模型Key
+            B->>B: 成功后保存到本工作目录的default Profile
+        end
         alt BL调用正常完成
             B->>A: 获取临时OSS上传凭证（15秒）
             B->>A: 官方BL上传音频（timeout：3600秒）
@@ -65,6 +79,7 @@ else 本次取得执行占用
             L-->>T: run_recognition()返回，结束识别调用
         else BL调用失败，未取得正常完成结果
             B-->>L: 失败信息
+            L->>L: 精确匹配公开错误码，保留原始空白差异<br/>未知错误码和错误说明按私密内容脱敏
             L-->>T: BailianFailure及started
             break 非首次，或不是console模式的HTTP401＋InvalidApiKey
                 T->>J: 保存STOPPED及error，沿实际phase和cloud_outcome
@@ -76,8 +91,8 @@ else 本次取得执行占用
             break 首次错误记录保存失败
                 T-->>C: STOPPED / unknown，附record_error<br/>未改凭据、未登录、未再次识别（图08）
             end
-            T->>L: phase=restore_console_auth<br/>login_console(reset_model_key=True, progress_stream=sys.stderr)
-            Note over C,L: 正常权限检查→BL清除模型Key→官方登录→本地status<br/>stderr提示用户完成浏览器授权；原transcribe继续等待（图04）
+            T->>L: phase=restore_console_auth<br/>login_console(mode="resume")
+            Note over C,L: 权限检查→BL清除模型Key→官方登录→固定北京地址→本地status<br/>stderr提示用户完成浏览器授权；原transcribe继续等待（图04）
             L-->>T: configured=true，或恢复错误
             opt 登录成功且configured为true
                 T->>T: phase=retry_input<br/>原文件复用_check_input()核对；mono复用已准备副本
@@ -104,6 +119,7 @@ else 本次取得执行占用
         D->>J: prepare_documents(runtime, config)
         J->>R: check_output_path(documents目录)
         J->>F: 创建或复用固定documents目录
+        Note over D,F: 原稿导出时只回收本目录中已退出进程的文档暂存
         loop xlsx、docx、md逐格式各执行一次
             D->>L: documents.publish_document(writer, transcript, final_path,<br/>model=config.model，其他标签来自确认配置)
             L->>F: 写partial文件，完成后替换同名成品<br/>Excel和Word回读；Markdown编码写入
@@ -120,7 +136,7 @@ opt 返回JSON_READY、review_enabled为true且无record_error
     C->>H: review --job 原ID；打开回听页面
     Note over C,H: 沿用原job_id，不再请求BL<br/>用户校对后按需导出三格式，见图10
 end
-Note over B,F: 云端鉴权、临时上传、提交、轮询、下载和原JSON落盘属于官方BL2.14.0<br/>唯一自动恢复限首次账号模式HTTP401＋InvalidApiKey；其他失败停止<br/>通用超时不能证明失败阶段；时限不保证云端完成<br/>job_id是本机任务编号；Python未提供可靠task_id恢复入口
+Note over B,F: 云端鉴权、临时上传、提交、轮询、下载和原JSON落盘属于官方BL 2.28.0<br/>唯一自动恢复限首次账号模式HTTP401＋InvalidApiKey；其他失败停止<br/>通用超时不能证明失败阶段；时限不保证云端完成<br/>job_id是本机任务编号；Python未提供可靠task_id恢复入口
 Note over T,F: JSON：已选根 / job_id / json / transcription.json<br/>导出目标：已选根 / job_id / documents / transcription.xlsx、.docx、.md<br/>文件导出后由用户管理，不持久记录导出状态<br/>json_path先记录目标位置，其存在本身不是JSON成功证明
 Note over L,B: BL规范化HTTP业务错误别名，Python读取既有标准字段<br/>HTTP200且success=false并带错误字段仍可返回CLI退出1
 Note over C,D: scripts/asr_runtime/application/transcription.py、delivery.py<br/>scripts/asr_runtime/utils/bailian.py::recognition_arguments、prepare_command、run_recognition<br/>utils/media.py、results.py、documents.py、job_files.py、files.py

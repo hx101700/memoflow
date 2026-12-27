@@ -26,7 +26,7 @@ const rows = computed<[string, string][]>(() => {
   if (config.diarization_enabled) values.push([t("speakers"), config.speaker_count ? t("speakerValue", { count: config.speaker_count }) : t("automatic")]);
   values.push([t("connection"), config.auth_mode === "api_key" ? "API Key" : t("consoleLogin")],
     [t("modelRegion"), `${model.session?.model} · ${t("region")}`],
-    [t("jsonLocation"), summary.json_directory], [t("documentLocation"), summary.document_directory]);
+    [t("jsonLocation"), summary.json_directory], [t("documentLocation"), config.review_enabled ? t("chooseOnExport") : summary.document_directory]);
   return values;
 });
 </script>

@@ -18,6 +18,7 @@ from asr_runtime.__main__ import main
 from asr_runtime.application.recovery import finish_session
 from asr_runtime.application.session import Session
 from asr_runtime.application.transcription import export_job
+from asr_runtime.utils.environment import SetupError
 from asr_runtime.utils.job_files import job_directory, result_path, save_record
 from asr_runtime.utils.results import load_transcript
 from tests.support import SKILL_ROOT
@@ -33,7 +34,7 @@ class ReviewFixture(WebFixture):
         try:
             preview = session.validate(self.payload_for(session))
             session.preview_ready(preview["validation_id"])
-            receipt = session.confirm()
+            receipt = session.confirm(preview["validation_id"])
         finally:
             session.cleanup()
             finish_session(self.runtime, session.session_id)
@@ -146,7 +147,7 @@ class ReviewWebTests(ReviewFixture):
 
     def test_content_and_audio_require_cookie_or_code_token(self) -> None:
         """验证任务正文与音频不能由没有当前连接权限的请求读取。"""
-        for method, path in (("GET", "/api/review"), ("GET", "/api/review/audio"),
+        for method, path in (("GET", "/api/review"), ("GET", "/api/review?probe=1"), ("GET", "/api/review/audio"),
                              ("HEAD", "/api/review/audio")):
             with self.subTest(method=method, path=path):
                 self.assertEqual(self.request(method, path, authenticated=False)[0], 403)
@@ -275,7 +276,6 @@ class ReviewWebTests(ReviewFixture):
         self.assertFalse(exported["cancelled"])
         self.assertEqual(exported["delivery"]["status"], "COMPLETE")
         self.assertNotIn("revision", exported)
-        self.assertNotIn("export_revision", exported)
         self.assertEqual(self.description()["revision"], restored["revision"])
         picker.assert_called_once_with(Path(self.config["document_directory"]), "export-reviewed", mode="directory")
         reviewed = {kind: Path(record["path"]) for kind, record in exported["delivery"]["files"].items()}
@@ -306,6 +306,20 @@ class ReviewWebTests(ReviewFixture):
         self.assertTrue(json.loads(body)["cancelled"])
         picker.assert_called_once_with(Path(self.config["document_directory"]), "cancel-next-export", mode="directory")
         self.cloud.assert_not_called()
+
+    def test_export_reports_the_affected_format_and_localized_reason(self) -> None:
+        """验证导出时文件占用、不可用目录分别显示对应原因。"""
+        with patch.object(self.server.session._picker, "select", return_value=self.runtime.workspace), \
+                patch("asr_runtime.application.delivery.publish_document", side_effect=[PermissionError(), 1, 1]):
+            _, _, body = self.request("POST", "/api/review/export", {"revision": 0, "picker_id": "export"})
+        delivery = json.loads(body)["delivery"]
+        self.assertEqual(delivery["status"], "PARTIAL")
+        message = delivery["files"]["xlsx"]["message"]
+        self.assertIn("文件占用", message["zh"])
+        self.assertIn("Close", message["en"])
+        with patch.object(self.server.session._picker, "select", return_value=self.runtime.workspace / "missing"):
+            _, _, body = self.request("POST", "/api/review/export", {"revision": 0, "picker_id": "export"})
+        self.assertIn("folder", json.loads(body)["delivery"]["message"]["en"])
 
     def test_cancelled_export_does_not_create_documents_or_change_revision(self) -> None:
         """验证取消导出目录选择不生成文件，也不改写草稿版本或原结果。"""
@@ -536,11 +550,16 @@ class ReviewWebTests(ReviewFixture):
         self.cloud.assert_not_called()
 
     def test_reopening_active_job_reuses_server_without_exposing_token(self) -> None:
-        """验证同一任务再次打开时复用原服务，回执不包含私有连接令牌。"""
+        """验证复用仅探测任务编号和关闭状态，不读取全文或暴露私有令牌。"""
         output = io.StringIO()
         with patch.object(review_web, "create_review_server", side_effect=AssertionError("不应重复创建服务")), \
+             patch.object(self.server.session, "_sentences", wraps=self.server.session._sentences) as sentences, \
              patch.object(review_web.webbrowser, "open") as launch, redirect_stdout(output):
             review_web.serve_review(self.runtime, self.job_id, open_browser=False)
+            status, _, body = self.request("GET", "/api/review?probe=1")
+        sentences.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"job_id": self.job_id, "closed": False})
         receipt = json.loads(output.getvalue())
         self.assertEqual(receipt["event"], "listening")
         self.assertEqual(receipt["url"], self.origin + "/review")
@@ -553,6 +572,29 @@ class ReviewWebTests(ReviewFixture):
 
 
 class ReviewCommandTests(ReviewFixture):
+    def test_disconnected_service_requires_confirmed_exit_for_close_and_reopen(self) -> None:
+        """验证连接被拒时只允许在旧进程已退出后报告关闭或重建服务。"""
+        info = {"port": 12345, "pid": 1234, "token": "synthetic"}
+        output = io.StringIO()
+        with patch.object(review_web, "_connection", return_value=info), \
+             patch.object(http.client.HTTPConnection, "request", side_effect=ConnectionRefusedError), \
+             patch.object(review_web, "process_is_running") as running, \
+             patch.object(review_web.ReviewServer, "serve_forever") as serve, redirect_stdout(output):
+            for state in (True, None):
+                running.return_value = state
+                with self.subTest(state=state), self.assertRaises(SetupError):
+                    review_web.control_review(self.runtime, self.job_id)
+                with self.subTest(state=state), self.assertRaises(SetupError):
+                    review_web.serve_review(self.runtime, self.job_id, open_browser=False)
+            serve.assert_not_called()
+            running.return_value = False
+            self.assertEqual(review_web.control_review(self.runtime, self.job_id),
+                             {"closed": True, "job_id": self.job_id})
+            review_web.serve_review(self.runtime, self.job_id, open_browser=False)
+        running.assert_called_with(info["pid"])
+        serve.assert_called_once()
+        self.assertFalse(json.loads(output.getvalue())["reused"])
+
     def test_review_command_forwards_job_port_and_browser_choice(self) -> None:
         """验证命令行按用户指定任务与端口启动回听，并保留不开浏览器选项。"""
         with patch.object(review_web, "serve_review") as serve:

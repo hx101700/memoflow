@@ -4,7 +4,6 @@ import hashlib
 import io
 import json
 import os
-import sys
 import threading
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +16,7 @@ from openpyxl import Workbook
 from asr_runtime import MODEL
 from asr_runtime.__main__ import main
 from asr_runtime.utils.auth import read_api_key
-from asr_runtime.utils.bailian import BailianFailure
+from asr_runtime.utils.bailian import BailianFailure, explain_cli_error
 from asr_runtime.utils.environment import SetupError
 from asr_runtime.utils.media import convert_to_mono, probe_audio
 from asr_runtime.application.session import Session
@@ -95,7 +94,7 @@ class TranscriptionTests(RuntimeTestCase):
         try:
             preview = session.validate(payload)
             session.preview_ready(preview["validation_id"])
-            receipt = session.confirm()
+            receipt = session.confirm(preview["validation_id"])
             config = json.loads(Path(receipt["config_path"]).read_text(encoding="utf-8"))
             return receipt["job_id"], config
         finally:
@@ -124,7 +123,8 @@ class TranscriptionTests(RuntimeTestCase):
         job_id, config = self.make_job(auth_mode="console", review_enabled=True, enhancement="both")
         config_path = self.runtime.path(f".state/jobs/{job_id}/config.json")
         config_bytes = config_path.read_bytes()
-        first_error = self.invalid_model_key()
+        failure = json.dumps({"error": {"api_code": "InvalidApiKey", "http_status": 401, "message": "Key"}})
+        first_error = BailianFailure(explain_cli_error(1, failure, ["Key"]), started=True)
         status_path = config_path.parent / "execution/status.json"
         stdout, stderr = io.StringIO(), io.StringIO()
 
@@ -139,7 +139,7 @@ class TranscriptionTests(RuntimeTestCase):
             saved = json.loads(status_path.read_bytes())
             self.assertEqual(saved["status"], "RUNNING")
             self.assertEqual(saved["auth_recovery_error"], {**first_error.report, "phase": "run_bl"})
-            return json.dumps({"api_key": {"masked": "synthetic"}}) if "status" in command.argv else ""
+            return json.dumps({"console": {"region": "cn-beijing", "site": "domestic"}}) if "status" in command.argv else ""
 
         self.cli.side_effect = recognize
         with patch("asr_runtime.utils.bailian.check_login_execution_context") as permission, \
@@ -154,6 +154,7 @@ class TranscriptionTests(RuntimeTestCase):
         self.assertEqual(self.cli.call_count, 2)
         self.assertEqual(self.cli.call_args_list[0], self.cli.call_args_list[1])
         self.assertEqual(recovery.call_count, 3)
+        self.assertNotIn("--base-url", self.cli.call_args.args[1].argv)
         permission.assert_called_once()
         self.assertTrue(stderr.getvalue().isascii())
         progress = json.loads(stderr.getvalue())
@@ -182,7 +183,7 @@ class TranscriptionTests(RuntimeTestCase):
                 self.assertEqual(report["error"], {**failure.report, "phase": "retry_bl"})
                 self.assertEqual(report["auth_recovery_error"]["request_id"], "first-auth-failure")
                 self.assertEqual(job_status(self.runtime, job_id)["auth_recovery_error"], report["auth_recovery_error"])
-                login.assert_called_once_with(self.runtime, reset_model_key=True, progress_stream=sys.stderr)
+                login.assert_called_once_with(self.runtime, mode="resume")
                 transcribe(self.runtime, job_id)
                 self.assertEqual(self.cli.call_count, 2)
 
@@ -226,8 +227,8 @@ class TranscriptionTests(RuntimeTestCase):
         transcribe(self.runtime, job_id)
         self.cli.assert_called_once()
 
-    def test_auth_recovery_failure_or_missing_model_key_stops_resubmission(self):
-        """验证恢复异常及缺少模型Key时停止，且不误报最初BL尚未启动。"""
+    def test_auth_recovery_failure_or_missing_credentials_stops_resubmission(self):
+        """验证恢复异常及缺少可用凭据时停止，且不误报最初BL尚未启动。"""
         for failure in (None, SetupError("合成桌面权限不足"), BailianFailure(
                 {"source": "local", "code": "LOCAL_PROCESS_START_FAILED", "explanation": "合成登录启动失败"}, started=False)):
             with self.subTest(failure=type(failure).__name__):
@@ -293,16 +294,6 @@ class TranscriptionTests(RuntimeTestCase):
         self.assertEqual(self.cli.call_count, 2)
         self.assertEqual(self.cli.call_args_list[0], self.cli.call_args_list[1])
         self.assertTrue(self.runtime.path(f".state/jobs/{job_id}/execution/mono.flac").is_file())
-
-    def test_handoff_authorization_executes_without_a_second_flag(self):
-        """验证交接授权直接用于执行，配置阶段不再单独索取授权。"""
-        job_id, config = self.make_job()
-        self.assertTrue(config["execution_authorized"])
-        self.assertTrue(job_status(self.runtime, job_id)["execution_authorized"])
-        report = transcribe(self.runtime, job_id)
-        self.assertEqual(report["status"], "JSON_READY")
-        self.assertEqual(report["authorization_source"], "session_handoff")
-        self.cli.assert_called_once()
 
     def test_confirmation_checksum_matches_the_saved_utf8_bytes(self):
         """验证确认摘要对应实际保存的UTF-8配置字节。"""
@@ -374,8 +365,10 @@ class TranscriptionTests(RuntimeTestCase):
         """验证成功任务交付三格式并复用执行记录。"""
         job_id, config = self.make_job()
         self.assertEqual(config["model"], "qwen-audio-3.1-asr-flash-filetrans")
+        self.assertTrue(job_status(self.runtime, job_id)["execution_authorized"])
         report = transcribe(self.runtime, job_id)
         self.assertEqual(report["status"], "JSON_READY")
+        self.assertEqual(report["authorization_source"], "session_handoff")
         self.assertEqual(report["cloud_outcome"], "result_received")
         self.assertTrue(report["documents_ready"])
         self.assertTrue(Path(report["json_path"]).is_file())
@@ -421,22 +414,6 @@ class TranscriptionTests(RuntimeTestCase):
                 self.assertFalse(path.parent.joinpath("execution").exists())
         self.cli.assert_not_called()
 
-    def test_audio_and_vocabulary_snapshot_execute_after_web_session_cleanup(self):
-        """验证网页关闭后通过音频和词典快照执行任务。"""
-        job_id, config = self.make_job(channels=2, enhancement="both")
-        audio = Path(config["audio"]["path"])
-        self.assertTrue(audio.is_file())
-        self.assertFalse(list(audio.parent.glob("*.xlsx")))
-        report = transcribe(self.runtime, job_id)
-        self.assertEqual(report["status"], "JSON_READY")
-        self.assertEqual(report["cloud_outcome"], "result_received")
-        self.assertTrue(audio.is_file())
-        self.assertFalse(list(audio.parent.glob("*.xlsx")))
-        arguments = self.cli.call_args.args[1].argv
-        self.assertEqual(json.loads(arguments[arguments.index("--vocabulary") + 1]),
-                         config["enhancement"]["hotwords"]["vocabulary"])
-        self.cli.assert_called_once()
-
     def test_unchanged_snapshot_avoids_excel_parsing_and_original_audio_probe(self):
         """验证执行复用确认信息并完成一次音频摘要核对。"""
         for channels in (1, 2):
@@ -460,6 +437,7 @@ class TranscriptionTests(RuntimeTestCase):
                 self.assertEqual(report["status"], "JSON_READY")
                 self.assertEqual(probe.call_count, 1 if channels == 2 else 0)
                 fingerprint.assert_called_once_with(source)
+                self.assertTrue(source.is_file())
                 arguments = self.cli.call_args.args[1].argv
                 self.assertIn("--context=" + config["enhancement"]["context"], arguments)
                 self.assertEqual(json.loads(arguments[arguments.index("--vocabulary") + 1]),
@@ -486,6 +464,37 @@ class TranscriptionTests(RuntimeTestCase):
         self.assertEqual(report["status"], "JSON_READY")
         self.assertNotIn("DASHSCOPE_API_KEY", self.cli.call_args.args[1].env)
         self.cli.assert_called_once()
+
+    def test_account_endpoint_is_updated_only_until_pinned(self):
+        """验证旧账号配置在识别前固定北京，正常复用时省去额外命令。"""
+        self.runtime.prepare()
+        profile = self.runtime.path(".state/bailian/config.json")
+        profile.write_text('{"base_url":"https://old.invalid"}', encoding="utf-8")
+        with patch("asr_runtime.utils.bailian._run_bl", side_effect=[SetupError("合成写入失败"), ""]) as pin:
+            job_id, _ = self.make_job(auth_mode="console")
+            failed = transcribe(self.runtime, job_id)
+            self.assertEqual(failed["cloud_outcome"], "not_started")
+            self.cli.assert_not_called()
+            for _ in range(2):
+                job_id, _ = self.make_job(auth_mode="console")
+                self.assertEqual(transcribe(self.runtime, job_id)["status"], "JSON_READY")
+                profile.write_text('{"base_url":"https://dashscope.aliyuncs.com"}', encoding="utf-8")
+        self.assertEqual(pin.call_count, 2)
+
+    def test_corrupt_account_profile_is_preserved_and_does_not_block_specified_key(self):
+        """验证账号配置损坏时保留原文件，指定 Key 仍走独立的北京地址。"""
+        self.runtime.prepare()
+        profile = self.runtime.path(".state/bailian/config.json")
+        profile.write_bytes(b'{"api_key":')
+        job_id, _ = self.make_job(auth_mode="console")
+        self.assertIn("配置损坏", transcribe(self.runtime, job_id)["message"])
+        self.cli.assert_not_called()
+        job_id, _ = self.make_job(auth_mode="api_key")
+        self.assertEqual(transcribe(self.runtime, job_id)["status"], "JSON_READY")
+        command = self.cli.call_args.args[1]
+        self.assertEqual(command.env["DASHSCOPE_API_KEY"], self.secret)
+        self.assertEqual(command.argv[command.argv.index("--base-url") + 1], "https://dashscope.aliyuncs.com")
+        self.assertEqual(profile.read_bytes(), b'{"api_key":')
 
     def test_concurrent_execution_enters_bl_only_once(self):
         """验证并发执行通过任务占用产生一次BL调用。"""

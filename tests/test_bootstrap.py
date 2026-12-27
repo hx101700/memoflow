@@ -3,11 +3,13 @@ import locale
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+from typing import TextIO
 from unittest.mock import patch
 
 from asr_runtime import BAILIAN_VERSION
 from asr_runtime.application.bootstrap import _install_bailian, bootstrap
-from asr_runtime.utils.environment import SetupError, locked_python_versions, run_process
+from asr_runtime.utils.environment import Runtime, SetupError, locked_python_versions, run_process
 from asr_runtime.utils.installation import NPM_REGISTRIES, PIP_SHA256, PIP_VERSION, PYTHON_INDEXES
 from tests.support import RuntimeTestCase
 
@@ -114,6 +116,94 @@ class BootstrapTests(RuntimeTestCase):
                 bootstrap(self.runtime)
         run.assert_not_called()
         self.assertFalse(self.runtime.path(".runtime").exists())
+
+    def prepare_old_bl(self, version: str = "2.14.0") -> None:
+        """按旧版受管安装的结构准备清单、依赖锁和可辨认的入口。"""
+        directory = self.runtime.bl_directory
+        package = json.loads(self.runtime.resource("scripts/bailian/package.json").read_bytes())
+        package["dependencies"]["bailian-cli"] = version
+        lock = {"name": package["name"], "packages": {
+            "": package, "node_modules/bailian-cli": {"version": version},
+        }}
+        (directory / "package.json").write_text(json.dumps(package), encoding="utf-8")
+        (directory / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+        self.manifest.write_text(json.dumps({"version": version}), encoding="utf-8")
+        self.runtime.bl_entry.write_bytes(b"old")
+
+    def install_upgrade(self, _runtime: Runtime, argv: list[str], _log: TextIO, **kwargs: object) -> int:
+        """模拟 npm 在本次指定目录安装新版，旧入口此时仍须可读。"""
+        directory = Path(argv[argv.index("--prefix") + 1])
+        self.assertEqual(directory.parent, self.runtime.bl_directory.parent)
+        self.assertNotEqual(directory, self.runtime.bl_directory)
+        self.assertEqual(self.runtime.bl_entry.read_bytes(), b"old")
+        entry = directory / "node_modules/bailian-cli/dist/bailian.mjs"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(b"new")
+        (entry.parents[1] / "package.json").write_text(json.dumps({"version": BAILIAN_VERSION}), encoding="utf-8")
+        return 0
+
+    def test_managed_bl_upgrade_verifies_before_switch_and_reuses_next_time(self) -> None:
+        """验证普通准备也升级旧目录，新版在旁侧通过检查才接替原入口。"""
+        self.prepare_old_bl()
+        self.install.side_effect = self.install_upgrade
+        with patch("asr_runtime.application.bootstrap.installed_python_versions", return_value=self.expected), \
+             patch("asr_runtime.application.bootstrap.prune_download_cache") as clean, \
+             patch("asr_runtime.application.bootstrap.verify_bl_installation") as verify:
+            self.assertEqual(bootstrap(self.runtime)["status"], "installed")
+            self.assertEqual(self.runtime.bl_entry.read_bytes(), b"new")
+            self.assertEqual(bootstrap(self.runtime)["status"], "already_installed")
+        self.install.assert_called_once()
+        clean.assert_called_once()
+        self.assertEqual(verify.call_count, 3)
+        self.assertEqual(list(self.runtime.bl_directory.parent.iterdir()), [self.runtime.bl_directory])
+
+    def test_failed_managed_bl_upgrade_preserves_old_installation_and_cache(self) -> None:
+        """验证下载、检查或目录切换失败时保留旧版及缓存。"""
+        self.prepare_old_bl()
+        rename = Path.rename
+
+        def fail_publish(path: Path, target: Path) -> Path:
+            """模拟旧版让出原位置后无法发布新版，允许原件恢复。"""
+            if target == self.runtime.bl_directory and path.suffix != ".previous":
+                raise PermissionError("切换失败")
+            return rename(path, target)
+
+        with patch("asr_runtime.application.bootstrap.installed_python_versions", return_value=self.expected), \
+             patch("asr_runtime.application.bootstrap.prune_download_cache") as clean, \
+             patch("asr_runtime.application.bootstrap.verify_bl_installation") as verify:
+            self.install.side_effect = SetupError("下载中断")
+            with self.assertRaisesRegex(SetupError, "下载中断"):
+                bootstrap(self.runtime, cleanup_old_cache=True)
+            self.install.side_effect = self.install_upgrade
+            verify.side_effect = [None, SetupError("新版不可用")]
+            with self.assertRaisesRegex(SetupError, "新版不可用"):
+                bootstrap(self.runtime, cleanup_old_cache=True)
+            verify.side_effect = None
+            with self.runtime.bl_entry.open("rb"), self.assertRaisesRegex(SetupError, "占用"):
+                bootstrap(self.runtime, cleanup_old_cache=True)
+            with patch.object(Path, "rename", fail_publish), self.assertRaisesRegex(SetupError, "旧版已恢复"):
+                bootstrap(self.runtime, cleanup_old_cache=True)
+        clean.assert_not_called()
+        self.assertEqual(self.runtime.bl_entry.read_bytes(), b"old")
+        self.assertEqual(list(self.runtime.bl_directory.parent.iterdir()), [self.runtime.bl_directory])
+
+    def test_unknown_or_newer_bl_is_not_replaced(self) -> None:
+        """验证其他应用目录、混入未知文件的旧安装和较新版本均保留。"""
+        self.prepare_old_bl("99.0.0")
+        with self.assertRaises(SetupError):
+            bootstrap(self.runtime)
+        self.prepare_old_bl()
+        marker = self.runtime.bl_directory / "unmanaged"
+        marker.touch()
+        with self.assertRaises(SetupError):
+            bootstrap(self.runtime)
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        (self.runtime.bl_directory / "package.json").write_text('{"name":"other"}', encoding="utf-8")
+        with self.assertRaises(SetupError):
+            bootstrap(self.runtime)
+        self.assertEqual(self.runtime.bl_entry.read_bytes(), b"old")
+        self.install.assert_not_called()
 
     def test_corrupt_lock_stops_before_install(self):
         """验证损坏依赖锁在安装前停止。"""
@@ -229,7 +319,7 @@ class BootstrapTests(RuntimeTestCase):
 
         self.assertEqual(result["status"], "installed")
         self.assertEqual(result["version"], BAILIAN_VERSION)
-        verify.assert_called_once_with(self.runtime)
+        verify.assert_called_once_with(self.runtime, entry=self.runtime.bl_entry)
         pip = next(argv for argv in calls if "download" in argv)
         self.assertIn("--require-hashes", pip)
         self.assertIn("--retries", pip)
@@ -270,7 +360,8 @@ class BootstrapTests(RuntimeTestCase):
 
         self.install.side_effect = install
         with patch("asr_runtime.application.bootstrap.rank_npm_registries", return_value=registries):
-            _install_bailian(self.runtime, self.runtime.root / "node.exe", self.runtime.root / "npm-cli.js")
+            _install_bailian(self.runtime, self.runtime.root / "node.exe", self.runtime.root / "npm-cli.js",
+                             self.runtime.bl_directory)
         commands = [call.args[1] for call in self.install.call_args_list]
         self.assertEqual([command[command.index("--registry") + 1] for command in commands], registries)
         self.assertTrue(all("--fetch-retries=2" in command and "--json" in command for command in commands))
@@ -291,5 +382,6 @@ class BootstrapTests(RuntimeTestCase):
 
                 self.install.side_effect = fail_install
                 with self.assertRaisesRegex(SetupError, "npm安装失败"):
-                    _install_bailian(self.runtime, self.runtime.root / "node.exe", self.runtime.root / "npm-cli.js")
+                    _install_bailian(self.runtime, self.runtime.root / "node.exe", self.runtime.root / "npm-cli.js",
+                                     self.runtime.bl_directory)
                 self.install.assert_called_once()

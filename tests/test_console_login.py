@@ -9,23 +9,25 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import Mock, patch
 
+from asr_runtime import MODEL
 from asr_runtime.utils.auth import bailian_environment
-from asr_runtime.utils.bailian import console_status, login_console, bl_command, explain_cli_error
+from asr_runtime.utils.bailian import (
+    bl_command, explain_cli_error, login_console, prepare_command, recognition_arguments, run_recognition,
+)
 from asr_runtime.utils.environment import SetupError, check_login_execution_context
+from scripts.probe_bl import SYNTHETIC_AUDIO_URL
 from tests.support import RuntimeTestCase, CONTRACT_BL_ENTRY, contract_runtime
 
 
 class LoginPermissionTests(RuntimeTestCase):
     def test_restricted_process_stops_before_login_side_effects(self):
-        """验证受限权限在 BL、浏览器及运行目录准备之前返回操作提示。"""
+        """验证受限权限在 BL、浏览器之前返回操作提示。"""
         with patch("asr_runtime.utils.bailian.check_login_execution_context",
                    side_effect=SetupError("需要桌面权限")), \
-             patch.object(type(self.runtime), "prepare") as prepare, \
              patch("asr_runtime.utils.bailian._run_bl") as run, \
              contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaisesRegex(SetupError, "桌面权限"):
                 login_console(self.runtime)
-        prepare.assert_not_called()
         run.assert_not_called()
         self.assertEqual(output.getvalue(), "")
 
@@ -49,9 +51,11 @@ class LoginPermissionTests(RuntimeTestCase):
 @unittest.skipUnless(os.name == "nt" and CONTRACT_BL_ENTRY.is_file(),
                      "需要 Windows 及专用测试工作区中的官方 BL")
 class NativeLoginContractTests(RuntimeTestCase):
-    def test_official_opener_passes_one_complete_url_and_callback_saves_credentials(self):
-        """验证完整URL只打开一次，快速回调先于开页结束仍能保存凭据。"""
+    def test_console_login_provisions_model_key_on_first_beijing_recognition_only(self):
+        """验证完整URL只打开一次，回调仅存会话，首次北京识别才创建并保存可复用的模型Key。"""
         self.runtime.prepare()
+        profile = self.runtime.path(".state/bailian/config.json")
+        profile.write_text('{"base_url": "https://old-profile.invalid"}', encoding="utf-8")
         evidence = self.runtime.path("login-evidence.json")
         fixture = self.runtime.path("login-fixture.cjs")
         fixture.write_text(r'''
@@ -62,13 +66,31 @@ const undici = require("node:module").createRequire(process.argv[1])("undici");
 const dispatcher = new undici.MockAgent();
 dispatcher.disableNetConnect();
 undici.setGlobalDispatcher(dispatcher);
-const evidence = { invocations: [], blocked_external_requests: 0 };
 const evidencePath = require("node:path").join(__dirname, "login-evidence.json");
+const evidence = fs.existsSync(evidencePath)
+  ? JSON.parse(fs.readFileSync(evidencePath, "utf8")) : { invocations: [], requests: [] };
 const save = () => fs.writeFileSync(evidencePath, JSON.stringify(evidence));
+// 回调异常时避免测试一直等到官方15分钟时限。
+setTimeout(() => process.exit(1), 20000).unref();
 
-// 屏蔽云端网络，保证本例只使用官方授权流程的本机回调。
-undici.fetch = async () => {
-  evidence.blocked_external_requests += 1;
+// 仅模拟北京控制台建Key和模型提交，两类接口各自检查凭据，其他请求一律阻断。
+globalThis.fetch = undici.fetch = async (input, init) => {
+  const url = new URL(input);
+  const auth = new Headers(init.headers).get("authorization");
+  if (url.origin === "https://bailian-cs.console.aliyun.com" &&
+      url.searchParams.get("api")?.endsWith(".createApiKey4AgentV4") &&
+      auth === "Bearer fixture-console-token") {
+    evidence.requests.push("create-key");
+    save();
+    return Response.json({ data: { success: true, data: { key: "sk-fixture.model-key" } } });
+  }
+  if (url.href === "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription" &&
+      init.method === "POST" && ["Bearer sk-fixture.model-key", "Bearer sk-fixture.explicit"].includes(auth)) {
+    evidence.requests.push(auth === "Bearer sk-fixture.explicit" ? "explicit" : "account");
+    save();
+    return Response.json({ output: { task_id: "fixture-task" } });
+  }
+  evidence.requests.push("blocked");
   save();
   throw Error("External request blocked by the login contract fixture.");
 };
@@ -84,7 +106,7 @@ cp.execFile = (file, args, options, callback) => {
   if (target.hostname !== "127.0.0.1") throw Error("Callback must use loopback.");
   queueMicrotask(() => {
     // 回调收到响应后才完成打开程序，覆盖2.5.1修正的快速回调顺序。
-      const body = JSON.stringify({ api_key: "fixture-login-key", access_token: "fixture-console-token" });
+      const body = JSON.stringify({ access_token: "fixture-console-token" });
       const request = http.request(target, { method: "POST", headers: {
         "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body)
       } }, response => {
@@ -103,19 +125,33 @@ cp.execFile = (file, args, options, callback) => {
 };
 require("node:module").syncBuiltinESMExports();
 ''', encoding="utf-8")
-        arguments = ["auth", "login", "--console", "--console-site", "domestic",
-                     "--config", "default", "--output", "text"]
-        argv = bl_command(contract_runtime(), arguments)
-        argv[1:1] = ["--require", str(fixture)]
-        env = bailian_environment(self.runtime, "console")
-        result = subprocess.run(
-            argv, cwd=self.runtime.workspace, env=env, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", timeout=20,
-            shell=False, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+
+        def installed_command(_runtime, arguments):
+            """各子进程共用真实BL入口和同一离线夹具，凭据只读写本例工作区。"""
+            command = bl_command(contract_runtime(), arguments)
+            command[1:1] = ["--require", str(fixture)]
+            return command
+
+        def recognition(mode):
+            """使用同一录音选项和合成 URL，仅验证身份与提交。"""
+            config = {
+                "model": MODEL, "auth_mode": mode, "diarization_enabled": True,
+                "recognition_options": {"language_hints": [], "speaker_count": None},
+                "enhancement": {"mode": "none", "hotwords": None, "context": None},
+            }
+            arguments = recognition_arguments(config, self.runtime.path("audio.wav"), self.runtime.path("result.json"))
+            arguments[arguments.index("--url") + 1] = SYNTHETIC_AUDIO_URL
+            arguments.append("--async")
+            return prepare_command(self.runtime, arguments, mode)
+
+        with patch("asr_runtime.utils.bailian.bl_command", side_effect=installed_command), \
+                patch("asr_runtime.utils.bailian.check_login_execution_context"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            status = login_console(self.runtime)
+            command = recognition("console")
+
         recorded = json.loads(evidence.read_text(encoding="utf-8"))
-        self.assertEqual(recorded["blocked_external_requests"], 0)
+        self.assertEqual(recorded["requests"], [])
         self.assertTrue(recorded["callback_dispatched"])
         self.assertEqual(len(recorded["invocations"]), 1)
         invocation = recorded["invocations"][0]
@@ -128,24 +164,26 @@ require("node:module").syncBuiltinESMExports();
         self.assertEqual((parsed.scheme, parsed.netloc, parsed.path),
                          ("https", "bailian.console.aliyun.com", "/console-login"))
         query = parse_qs(parsed.query)
-        self.assertEqual(query["needapikey"], ["true"])
+        self.assertNotIn("needapikey", query)
         self.assertRegex(query["notice"][0], r"^127\.0\.0\.1:\d+\?state=[0-9a-f]{32}$")
-        credentials = json.loads(self.runtime.path(".state/bailian/config.json").read_text(encoding="utf-8"))
-        self.assertEqual(credentials["api_key"], "fixture-login-key")
+        credentials = json.loads(profile.read_text(encoding="utf-8"))
+        self.assertNotIn("api_key", credentials)
+        self.assertEqual(credentials["base_url"], "https://dashscope.aliyuncs.com")
         self.assertEqual(credentials["access_token"], "fixture-console-token")
-
-        def installed_command(_runtime, arguments):
-            """查询当前测试工作区，并为状态查询进程保留同一网络阻断。"""
-            command = bl_command(contract_runtime(), arguments)
-            command[1:1] = ["--require", str(fixture)]
-            return command
-
-        with patch("asr_runtime.utils.bailian.bl_command", side_effect=installed_command):
-            status = console_status(self.runtime)
         self.assertTrue(status["configured"])
         self.assertTrue(status["console_configured"])
         self.assertFalse(status["verified_online"])
-        self.assertEqual(json.loads(evidence.read_text(encoding="utf-8"))["blocked_external_requests"], 0)
+
+        self.assertNotIn("--base-url", command.argv)
+        run_recognition(self.runtime, command, [])
+        self.assertEqual(json.loads(profile.read_text(encoding="utf-8"))["api_key"], "sk-fixture.model-key")
+        self.runtime.path(".env").write_text("DASHSCOPE_API_KEY=sk-fixture.explicit\n", encoding="utf-8")
+        with patch("asr_runtime.utils.bailian.bl_command", side_effect=installed_command):
+            run_recognition(self.runtime, recognition("api_key"), [])
+            run_recognition(self.runtime, recognition("console"), [])
+        recorded = json.loads(evidence.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["requests"], ["create-key", "account", "explicit", "account"])
+        self.assertEqual(json.loads(profile.read_bytes())["api_key"], "sk-fixture.model-key")
 
     def test_official_text_login_timeout_uses_exit_code(self):
         """验证文本登录超时按退出码解释，授权链接保留在进程内部。"""

@@ -138,7 +138,7 @@ class SessionConcurrencyTests(RuntimeTestCase):
             try:
                 self.assertTrue(source.read_started.wait(timeout=2))
                 validating = pool.submit(self.session.validate, self.payload)
-                confirming = pool.submit(self.session.confirm)
+                confirming = pool.submit(self.session.confirm, "pending-import")
                 for action in (validating, confirming):
                     with self.assertRaisesRegex(ValidationError, "仍在添加"):
                         action.result(timeout=1)

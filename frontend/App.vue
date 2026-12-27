@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, nextTick, onMounted, onUnmounted, ref } from "vue";
-import { ElAlert, ElButton, ElCard, ElConfigProvider, ElDescriptions, ElDescriptionsItem, ElDivider, ElForm, ElFormItem, ElIcon, ElInput, ElLink, ElMessage, ElOption, ElResult, ElSelect, ElStep, ElSteps, ElSwitch } from "element-plus";
-import { Aim, ChatLineSquare, DocumentCopy, Edit, FolderOpened, Headset, Key, Reading, Setting, View } from "@element-plus/icons-vue";
+import { ElAlert, ElButton, ElCard, ElConfigProvider, ElDescriptions, ElDescriptionsItem, ElDivider, ElForm, ElFormItem, ElIcon, ElInput, ElLink, ElMessage, ElOption, ElResult, ElSelect, ElSwitch } from "element-plus";
+import { Aim, ArrowRight, ChatLineSquare, DocumentCopy, Edit, Folder, FolderOpened, Key, Microphone, Operation, Reading, View } from "@element-plus/icons-vue";
 import en from "element-plus/es/locale/lang/en";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { availability } from "./model";
@@ -58,9 +58,8 @@ const available = computed(() => availability(model));
 const locale = computed(() => language.value === "en" ? en : zhCn);
 const terminal = computed(() => ["handed_off", "expired", "cancelled"].includes(model.phase));
 const configuring = computed(() => ["editing", "validating"].includes(model.phase));
-const step = computed(() => model.preview ? 1 : 0);
 const confirmationText = computed(() => t("confirmationMessage", {
-  model: model.session?.model ?? "", id: model.session?.session_id ?? "",
+  model: model.session?.model ?? "", code: `${model.session?.session_id}.${model.preview?.id}`,
 }));
 const contextLength = computed(() => Array.from(form.context).length);
 const errorText = computed(() => error.value?.describe(language.value) ?? "");
@@ -110,18 +109,16 @@ onUnmounted(actions.dispose);
 
     <main class="page-shell">
       <div class="workspace" :class="{ 'with-summary': model.session && configuring }">
-        <div class="main-column">
-          <div class="intro">
-            <div>
-              <h1 id="page-title" tabindex="-1">{{ t('title') }}</h1>
-              <p>{{ model.phase === 'handed_off' ? t('endedLocal') : t('intro') }}</p>
-            </div>
+        <header class="intro">
+          <h1 id="page-title" tabindex="-1" :title="t('title')">{{ t('title') }}</h1>
+          <div v-if="configuring || model.preview" class="steps">
+            <span :aria-current="configuring ? 'step' : undefined">{{ t('stepConfigure') }}</span>
+            <ElIcon aria-hidden="true"><ArrowRight /></ElIcon>
+            <span :aria-current="model.preview ? 'step' : undefined">{{ t('stepReview') }}</span>
           </div>
-
-          <ElSteps v-if="!terminal && model.phase !== 'unavailable'" :active="step" finish-status="success" class="steps" align-center>
-            <ElStep :title="t('stepConfigure')" /><ElStep :title="t('stepReview')" />
-          </ElSteps>
-          <ElAlert v-if="configuring" :title="t('beforeStart')" type="info" :closable="false" show-icon class="intro-note" />
+          <p v-if="model.preview" class="intro-note">{{ t('reviewHelp') }}</p>
+        </header>
+        <div class="main-column">
           <p v-if="!model.connected && !terminal && model.phase !== 'unavailable'" id="connection-panel" role="status" class="page-notice">{{ t('connectionRestoring') }}</p>
           <ElAlert v-if="error && model.phase !== 'unavailable' && !['audio_id', 'hotword_rows', 'context'].includes(error.field ?? '')" id="error-panel" tabindex="-1" class="page-notice" :title="errorText" type="error" :closable="false" show-icon />
           <p v-if="model.phase === 'loading'" class="loading-note" role="status">{{ t('loading') }}</p>
@@ -135,7 +132,7 @@ onUnmounted(actions.dispose);
             <ElDescriptions v-if="model.receipt" :column="1" direction="vertical">
               <ElDescriptionsItem :label="t('job')">{{ model.receipt.job_id }}</ElDescriptionsItem>
               <ElDescriptionsItem :label="t('jsonLocation')">{{ model.receipt.json_directory }}</ElDescriptionsItem>
-              <ElDescriptionsItem :label="t('documentLocation')">{{ model.receipt.document_directory }}</ElDescriptionsItem>
+              <ElDescriptionsItem :label="t('documentLocation')">{{ model.receipt.review_enabled ? t('chooseOnExport') : model.receipt.document_directory }}</ElDescriptionsItem>
             </ElDescriptions>
           </ElCard>
 
@@ -143,7 +140,6 @@ onUnmounted(actions.dispose);
             <ReviewPanel :model="model" :language="language" :t="t" />
             <ElCard class="handoff-panel" shadow="never">
               <p>{{ t('uploadDisclosure') }}</p>
-              <p class="helper">{{ t('reviewHelp') }}</p>
               <ElInput :model-value="confirmationText" type="textarea" :autosize="{ minRows: 3 }" readonly :aria-label="t('confirmationLabel')" class="confirmation-text" />
               <p class="helper">{{ t('expiryPrefix') }}<strong>{{ t('expiryDuration') }}</strong>{{ t('expirySuffix') }}</p>
             </ElCard>
@@ -151,7 +147,7 @@ onUnmounted(actions.dispose);
 
           <ElForm v-else-if="model.session && configuring" id="config-fields" :disabled="!available.editable" label-position="top" inline-message class="form-column" tabindex="-1" @submit.prevent="actions.validate">
             <ElCard id="audio_id" shadow="never" header-class="section-heading" :class="{ 'needs-attention': invalid('audio_id') }" tabindex="-1">
-              <template #header><ElIcon class="section-icon" :size="20" aria-hidden="true"><Headset /></ElIcon><h2>{{ t('audioHeading') }}</h2><span class="section-aside">{{ t('oneFile') }}</span></template>
+              <template #header><ElIcon class="section-icon" :size="18" aria-hidden="true"><Microphone /></ElIcon><h2>{{ t('audioHeading') }}</h2><span class="section-aside">{{ t('oneFile') }}</span></template>
               <AudioField v-if="model.session" :audio="model.audio" :disabled="!available.selectAudio" :selecting="model.picker?.kind === 'audio'" :t="t"
                 :requirements="t('audioLimits', { hours: model.session.limits.audio_seconds / 3600,
                   upload: model.session.limits.upload_bytes / 1_000_000_000 })"
@@ -161,7 +157,7 @@ onUnmounted(actions.dispose);
             </ElCard>
 
             <ElCard id="settings" shadow="never" header-class="section-heading" tabindex="-1">
-              <template #header><ElIcon class="section-icon" :size="20" aria-hidden="true"><Setting /></ElIcon><h2>{{ t('settings') }}</h2></template>
+              <template #header><ElIcon class="section-icon" :size="18" aria-hidden="true"><Operation /></ElIcon><h2>{{ t('settings') }}</h2></template>
               <div id="language_hint" :class="{ 'needs-attention': invalid('language_hint') }" tabindex="-1">
                 <ElFormItem :label="t('audioLanguage')" for="audio-language" :error="fieldMessage('language_hint')">
                   <ElSelect id="audio-language" v-model="form.language" :empty-values="[null, undefined]" filterable @change="actions.changed('language_hint')">
@@ -184,13 +180,13 @@ onUnmounted(actions.dispose);
             </ElCard>
 
             <ElCard id="enhancement" shadow="never" header-class="section-heading enhancement-heading" tabindex="-1">
-              <template #header><ElIcon class="section-icon" :size="20" aria-hidden="true"><Aim /></ElIcon><h2>{{ t('enhancement') }}</h2></template>
+              <template #header><ElIcon class="section-icon" :size="18" aria-hidden="true"><Aim /></ElIcon><h2>{{ t('enhancement') }}</h2></template>
               <div class="enhancement-option">
                 <div class="toggle-row">
                   <div class="enhancement-label"><label for="hotwords-enabled"><ElIcon :size="16" aria-hidden="true"><Reading /></ElIcon>{{ t('hotwords') }}</label><p>{{ t('hotwordsHelp') }}<ElLink type="primary" class="rules-link" :href="enhancementRules.hotwords" target="_blank" rel="noopener noreferrer">{{ t('hotwordRules') }}</ElLink></p></div>
                   <ElSwitch id="hotwords-enabled" :model-value="form.hotwordsEnabled" :disabled="!available.editHotwords" :aria-label="t('hotwords')" @update:model-value="actions.setHotwordsEnabled($event === true)" />
                 </div>
-                <div v-if="form.hotwordsEnabled" id="hotword_rows" class="expanded-option" :class="{ 'needs-attention': invalid('hotword_rows') }" tabindex="-1">
+                <div v-if="form.hotwordsEnabled" id="hotword_rows" class="expanded-option" tabindex="-1">
                   <HotwordEditor v-if="model.session" ref="hotwordEditor" :rows="form.hotwordRows" :validation="model.hotwords" :imported="model.hotwordImport"
                     :disabled="!available.editHotwords" :template-disabled="!available.template" :downloading="model.downloadingTemplate"
                     :message="fieldMessage('hotword_rows')" :limit="model.session.limits.hotwords_count"
@@ -209,15 +205,15 @@ onUnmounted(actions.dispose);
                   <ElFormItem :error="fieldMessage('context')">
                     <ElInput id="context-text" v-model="form.context" type="textarea" :aria-label="t('reference')" :autosize="{ minRows: 4, maxRows: 10 }" :placeholder="t('contextPlaceholder')" @input="actions.changed('context')" />
                   </ElFormItem>
-                  <div v-if="model.session" class="textarea-footer"><p class="helper">{{ t('contextHint', { count: model.session.limits.context_chars }) }}</p><span>{{ contextLength }} / {{ model.session.limits.context_chars }}</span></div>
+                  <div class="textarea-footer"><p class="helper">{{ t('contextHint', { count: model.session.limits.context_chars }) }}</p><span>{{ contextLength }} / {{ model.session.limits.context_chars }}</span></div>
                 </div>
               </div>
             </ElCard>
 
             <ElCard id="outputs" shadow="never" header-class="section-heading" tabindex="-1">
-              <template #header><ElIcon class="section-icon" :size="20" aria-hidden="true"><FolderOpened /></ElIcon><h2>{{ t('savingLocations') }}</h2></template>
+              <template #header><ElIcon class="section-icon" :size="18" aria-hidden="true"><Folder /></ElIcon><h2>{{ t('savingLocations') }}</h2></template>
               <div v-for="kind in outputKinds" :id="kind + '_directory'" :key="kind" class="output-field" :class="{ 'needs-attention': invalid(kind + '_directory') }" tabindex="-1">
-                <div class="label-action"><label :for="kind + '-folder'">{{ t(kind === 'json' ? 'rawResult' : 'documents') }}</label>
+                <div class="label-action"><label :for="kind + '-folder'">{{ t(kind === 'json' ? 'rawResult' : form.reviewEnabled ? 'exportStart' : 'documents') }}</label>
                   <ElButton v-if="model.directories[kind] !== 'default'" text :disabled="!available.chooseDirectory" @click="actions.resetDirectory(kind)">{{ t('resetFolder') }}</ElButton></div>
                 <div class="directory-row"><ElInput :id="kind + '-folder'" :model-value="model.directories[kind] === 'default' ? '' : model.directories[kind]" :placeholder="model.session?.output_defaults[kind]" :title="model.directories[kind] === 'default' ? model.session?.output_defaults[kind] : model.directories[kind]" readonly />
                   <ElButton :icon="FolderOpened" :disabled="!available.chooseDirectory" @click="actions.selectDirectory(kind)">{{ model.picker?.kind === kind ? t('choosingFolder') : t('chooseFolder') }}</ElButton></div>
@@ -234,7 +230,7 @@ onUnmounted(actions.dispose);
             </ElCard>
 
             <ElCard id="auth_mode" shadow="never" header-class="section-heading" :class="{ 'needs-attention': invalid('auth_mode') }" tabindex="-1">
-              <template #header><ElIcon class="section-icon" :size="20" aria-hidden="true"><Key /></ElIcon><h2>{{ t('connection') }}</h2></template>
+              <template #header><ElIcon class="section-icon" :size="18" aria-hidden="true"><Key /></ElIcon><h2>{{ t('connection') }}</h2></template>
               <div class="toggle-row">
                 <div><label for="use-api-key">{{ t('useKey') }}</label><p>{{ t(form.useApiKey ? 'keyModeHelp' : 'consoleDefault') }}</p></div>
                 <ElSwitch id="use-api-key" :model-value="form.useApiKey" :disabled="!available.changeAuth" :aria-label="t('useKey')" @update:model-value="actions.setAuthMode($event === true)" />

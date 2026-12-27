@@ -345,9 +345,6 @@ def update_skill(root: Path, *, check_now: bool = False) -> UpdateReport:
                     modified.append(MANIFEST)
                 report.update({"status": "updated", "installed_version": latest, "is_latest": True,
                                "message": "Skill 已更新，请重新读取 SKILL.md 并按当前说明准备工作目录环境。"})
-                report["release_url"] = f"https://github.com/{REPOSITORY}/releases/tag/{tag}"
-                notes = release.get("body")
-                report["release_notes"] = notes.strip() if isinstance(notes, str) else ""
         except (OSError, ValueError, KeyError, BadZipFile, UpdateError) as error:
             message = f"更新请求失败（HTTP {error.code}）。" if isinstance(error, HTTPError) else (
                 "更新网络连接失败。" if isinstance(error, URLError) else str(error)
@@ -371,6 +368,10 @@ def update_skill(root: Path, *, check_now: bool = False) -> UpdateReport:
         except OSError as error:
             # 文件结果已经确定，检查记录保存失败作为独立问题返回。
             report["record_error"] = str(error)
+        if report["status"] == "updated":
+            report["release_url"] = f"https://github.com/{REPOSITORY}/releases/tag/{tag}"
+            notes = release.get("body")
+            report["release_notes"] = notes.strip() if isinstance(notes, str) else ""
         return report
 
 
@@ -386,7 +387,7 @@ def main() -> int:
     except (OSError, ValueError, UpdateError) as error:
         report = {"status": "failed", "repair_required": True, "is_latest": None,
                   "message": f"无法确认当前 Skill 安装状态，请先修复安装或重新安装最新 ZIP。{error}"}
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps(report, ensure_ascii=True, indent=2))
     return 1 if report.get("repair_required") else 0
 
 

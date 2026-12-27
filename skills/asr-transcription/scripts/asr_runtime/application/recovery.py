@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from ..utils.environment import Runtime, SetupError, process_is_running
-from ..utils.job_files import document_directory, job_directory, read_config
+from ..utils.job_files import job_directory
 from ..utils.session_files import read_connection, read_receipt, read_terminal, session_directory, write_cancellation
 
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
@@ -91,10 +91,11 @@ def finish_session(runtime: Runtime, session_id: str) -> CleanupReport:
 def cancel_stopped_session(runtime: Runtime, session_id: str) -> dict[str, object] | None:
     """为已退出的编辑服务完成取消并清理暂存，保留已有交接结果。"""
     directory = session_directory(runtime, session_id)
-    if (directory / "connection.json").exists():
-        connection = read_connection(runtime, session_id)
-        if process_is_running(connection["pid"]) is not False:
-            return None
+    if not (directory / "connection.json").exists():
+        return {"state": "not_found", "receipt": None}
+    connection = read_connection(runtime, session_id)
+    if process_is_running(connection["pid"]) is not False:
+        return None
     # 服务已经结束，再读一次回执以覆盖退出前完成交接的情况。
     terminal = read_terminal(runtime, session_id)
     if terminal is not None:
@@ -103,17 +104,31 @@ def cancel_stopped_session(runtime: Runtime, session_id: str) -> dict[str, objec
     return {"state": "cancelled", "receipt": None, "cleanup": finish_session(runtime, session_id)}
 
 
-def _clean_pid_files(directory: Path, pattern: re.Pattern[str], report: CleanupReport) -> None:
+def _clean_pid_files(directory: Path, pattern: re.Pattern[str], report: CleanupReport) -> list[Path]:
     """清除命名包含已结束进程编号的临时文件，保留存活或未知归属。"""
+    remaining = []
     for path in _entries(directory):
         match = pattern.fullmatch(path.name)
         if match is None:
+            remaining.append(path)
             continue
         state = process_is_running(int(match[1]))
         if state is False:
             _remove_file(path, report)
-        elif state is None:
-            report["warnings"].append(f"无法确认进程 {match[1]} 的状态，已保留其临时文件。")
+        else:
+            remaining.append(path)
+            if state is None:
+                report["warnings"].append(f"无法确认进程 {match[1]} 的状态，已保留其临时文件。")
+    return remaining
+
+
+def clean_document_temps(directory: Path) -> None:
+    """只在导出当前原稿时回收该任务被中断的临时文档。"""
+    try:
+        _clean_pid_files(directory, DOCUMENT_TEMP, {"removed_items": 0, "warnings": []})
+    except (OSError, SetupError):
+        # 旧文件被占用不妨碍本次使用独立的暂存文件。
+        pass
 
 
 def recover_workspace(runtime: Runtime, *, now: float | None = None) -> CleanupReport:
@@ -129,18 +144,8 @@ def recover_workspace(runtime: Runtime, *, now: float | None = None) -> CleanupR
         if not IDENTIFIER.fullmatch(directory.name):
             continue
         try:
-            _entries(directory)
-            config = read_config(runtime, directory.name) if (directory / "config.json").exists() else None
-        except (OSError, SetupError, ValueError, KeyError, TypeError):
-            report["warnings"].append(f"任务 {directory.name} 的配置不可读，已保留任务文件。")
-            continue
-        try:
-            if config:
-                destination = document_directory(config)
-                runtime.check_output_path(destination)
-                _clean_pid_files(destination, DOCUMENT_TEMP, report)
             _clean_pid_files(directory / "execution", JSON_TEMP, report)
-        except (OSError, SetupError, ValueError, KeyError, TypeError):
+        except (OSError, SetupError):
             report["warnings"].append(f"任务 {directory.name} 的部分临时文件未能清理，已保留。")
 
     try:
@@ -152,11 +157,12 @@ def recover_workspace(runtime: Runtime, *, now: float | None = None) -> CleanupR
         if not IDENTIFIER.fullmatch(directory.name):
             continue
         try:
-            _clean_pid_files(directory, JSON_TEMP, report)
-            if not (directory / "connection.json").exists():
-                if any(path.name not in ("receipt.json", "cancelled.json") for path in _entries(directory)):
+            remaining = _clean_pid_files(directory, JSON_TEMP, report)
+            if directory / "connection.json" not in remaining:
+                if not remaining:
+                    _remove_empty(directory)
+                elif any(path.name not in ("receipt.json", "cancelled.json") for path in remaining):
                     report["warnings"].append(f"会话 {directory.name} 缺少清理依据，已保留未知文件。")
-                _remove_empty(directory)
                 continue
             connection = read_connection(runtime, directory.name)
             if connection["deadline"] > deadline_now:

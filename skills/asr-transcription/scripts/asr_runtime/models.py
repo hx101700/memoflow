@@ -141,6 +141,8 @@ class ConfirmationReceipt(TypedDict):
 
     ok: bool
     session_id: str
+    validation_id: str
+    review_enabled: bool
     job_id: str
     config_path: str
     auth_mode: AuthMode
@@ -237,6 +239,7 @@ class ExecutionReport(TypedDict):
     status: Literal["CONFIGURED", "PREPARING", "RUNNING", "STOPPED", "JSON_READY", "OUTCOME_UNKNOWN"]
     message: NotRequired[str]
     execution_authorized: NotRequired[bool]
+    auth_mode: NotRequired[AuthMode]
     authorization_source: NotRequired[str]
     cloud_outcome: NotRequired[str]
     started_at: NotRequired[str]

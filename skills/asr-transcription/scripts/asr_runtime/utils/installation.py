@@ -1,14 +1,19 @@
 """比较依赖下载来源并持续转发安装进程的输出。"""
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPResponse
+from pathlib import Path
 from typing import TextIO, cast
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -40,6 +45,61 @@ NPM_REGISTRIES = ("https://registry.npmjs.org/", "https://registry.npmmirror.com
 _SAMPLE_BYTES = 256 * 1024
 _SAMPLE_SECONDS = 5.0
 _SOCKET_TIMEOUT = 5.0
+
+
+def is_managed_bl_upgrade(runtime: Runtime, version: str) -> bool:
+    """只接受本工具生成、安装版本与清单及锁一致的旧版目录。"""
+    if (not re.fullmatch(r"\d+\.\d+\.\d+", version)
+            or tuple(map(int, version.split("."))) >= tuple(map(int, BAILIAN_VERSION.split(".")))):
+        return False
+    directory = runtime.bl_directory
+    if directory != runtime.root / ".tools/bailian":
+        return False
+    try:
+        entries = list(directory.iterdir())
+        if ({entry.name for entry in entries} != {"node_modules", "package.json", "package-lock.json"}
+                or any(entry.resolve() != entry for entry in entries)):
+            return False
+        package = json.loads((directory / "package.json").read_bytes())
+        lock = json.loads((directory / "package-lock.json").read_bytes())
+        return bool(package["name"] == lock["name"] == "asr-transcription-bailian-runtime"
+                    and package["private"] is True
+                    and package["dependencies"] == lock["packages"][""]["dependencies"] == {"bailian-cli": version}
+                    and lock["packages"]["node_modules/bailian-cli"]["version"] == version)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+@contextmanager
+def bl_install_directory(destination: Path, *, upgrade: bool) -> Iterator[Path]:
+    """首次安装使用原目录，升级只在旁侧新版通过检查后切换，切换失败恢复旧版。"""
+    if not upgrade:
+        destination.mkdir(parents=True, exist_ok=True)
+        yield destination
+        return
+    original = destination.stat()
+    with tempfile.TemporaryDirectory(prefix="bailian-", dir=destination.parent) as temporary:
+        staged = Path(temporary)
+        yield staged
+        if not os.path.samestat(original, destination.stat()):
+            raise SetupError("准备期间BL目录已更换，请重新检查工作目录。")
+        # 旧版放在暂存目录外，即使恢复时发生异常也不会随暂存清理。
+        backup = staged.with_suffix(".previous")
+        try:
+            destination.rename(backup)
+        except OSError as exc:
+            raise SetupError("BL目录被占用或无法更名，已保留旧版，请结束使用它的任务后再准备。") from exc
+        try:
+            staged.rename(destination)
+        except BaseException as exc:
+            backup.rename(destination)
+            if isinstance(exc, OSError):
+                raise SetupError("新版 BL 目录切换失败，旧版已恢复。请检查目录占用及写入权限，再运行环境准备。") from exc
+            raise
+        try:
+            shutil.rmtree(backup)
+        except OSError:
+            print(f"新版BL已安装，旧版目录未完全清理：{backup}", file=sys.stderr, flush=True)
 
 
 def _npm_cached_package(key: str) -> tuple[str, str] | None:

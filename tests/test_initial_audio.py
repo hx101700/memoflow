@@ -47,7 +47,7 @@ class InitialAudioTests(WebFixture):
         description = session.description()
         self.assertTrue(description["initial_review_enabled"])
         self.assertFalse(description["preview"]["configuration"]["review_enabled"])
-        receipt = session.confirm()
+        receipt = session.confirm(preview["validation_id"])
         config = json.loads(Path(receipt["config_path"]).read_bytes())
         self.assertFalse(config["review_enabled"])
 
@@ -166,6 +166,8 @@ class InitialAudioTests(WebFixture):
             self.assertEqual(descriptions[0]["audio"], descriptions[1]["audio"])
             for description in descriptions:
                 self.assertIs(description["initial_review_enabled"], review_enabled)
+                self.assertIs(receipt["initial_review_enabled"], review_enabled)
+                self.assertIs(receipt["audio_selected"], description["audio"] is not None)
             self.assertEqual(descriptions[0]["phase"], "editing")
             self.assertIsNone(descriptions[0]["audio_error"])
             self.assertIsNone(descriptions[0]["preview"])

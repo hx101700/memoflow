@@ -66,10 +66,21 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   const page = await context.newPage();
   const failures: string[] = [];
   page.on("pageerror", error => failures.push(error.message));
+  const longName = "项目计划与产品交付进度讨论".repeat(6) + ".wav";
+  // 第二句覆盖第三句的整个时段，点选第三句时不能被连续播放定位抢走高亮。
+  await page.route("**/api/review", async route => {
+    const draft = await (await route.fetch()).json() as ReviewDocument;
+    draft.source_name = longName;
+    draft.speakers[0].name = "企业产品开发与交付负责人";
+    draft.sentences[1].end_ms = 3500;
+    await route.fulfill({ json: draft });
+  }, { times: 1 });
   await page.goto(connection.url);
   const firstRow = page.locator("#review-sentence-1");
   const firstParagraph = firstRow.locator(".review-paragraph");
   await firstParagraph.waitFor();
+  const speakerLabel = firstRow.locator(".review-speaker-label > span");
+  assert.ok(await speakerLabel.evaluate(node => node.scrollWidth > node.clientWidth));
   const original = await firstParagraph.innerText();
   assert.ok(original.length > 500 && original.includes("\n"));
   assert.equal(await firstParagraph.evaluate(element => element.scrollHeight <= element.clientHeight + 1), true);
@@ -88,6 +99,20 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   const scrollArea = (await page.locator(".review-reading-list").boundingBox())!;
   assert.ok(scrollArea.y - readingFrame.y >= 24 && readingFrame.y + readingFrame.height - scrollArea.y - scrollArea.height >= 24,
     "阅读区上下留白应位于滚动区域外，避免滚动后消失");
+  const cardBox = (await firstRow.boundingBox())!;
+  assert.equal(Math.round(cardBox.x - scrollArea.x), 24, "卡片直接沿用阅读区的留白");
+  const nextBox = (await page.locator("#review-sentence-2").boundingBox())!;
+  assert.equal(Math.round(nextBox.y - cardBox.y - cardBox.height), 12);
+  // 说话人与正文共用左边缘，不同姓名长度下时间戳也对齐。
+  const metadata = await page.locator(".review-sentence").evaluateAll(rows => rows.slice(0, 3).map(row => {
+    const speaker = row.querySelector(".review-speaker-label")!;
+    const text = row.querySelector(".review-paragraph")!;
+    return { name: speaker.getBoundingClientRect().left + parseFloat(getComputedStyle(speaker).paddingLeft),
+      text: text.getBoundingClientRect().left + parseFloat(getComputedStyle(text).paddingLeft),
+      time: row.querySelector(".review-timecode")!.getBoundingClientRect().left };
+  }));
+  assert.ok(metadata.every(row => Math.abs(row.text - row.name) < 1 && row.time === metadata[0].time));
+  assert.equal(await firstRow.locator(".review-reset").count(), 0);
   const readingTextBox = (await firstParagraph.boundingBox())!;
   await firstParagraph.click({ position: { x: 110, y: 14 } });
   await page.waitForFunction(expected => {
@@ -97,20 +122,52 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
     return Math.abs(box.x - expected.x) < 1 && Math.abs(box.y - expected.y) < 1
       && Math.abs(box.width - expected.width) < 1 && Math.abs(box.height - expected.height) < 1.5;
   }, readingTextBox);
+  assert.ok(await speakerLabel.evaluate(node => node.scrollWidth <= node.clientWidth));
+  const padding = await firstRow.getByRole("textbox").evaluate(field => {
+    const style = getComputedStyle(field);
+    return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+  });
+  assert.deepEqual(padding, ["4px", "8px", "4px", "8px"]);
   const caretPosition = await firstRow.getByRole("textbox").evaluate(input => (input as HTMLTextAreaElement).selectionStart);
   assert.ok(caretPosition > 0 && caretPosition < original.length, "点击正文应在点击文字附近进入编辑");
   await page.locator("#page-title").click();
   assert.equal(await page.locator(".el-alert").count(), 0);
-  assert.equal(await page.getByRole("button", { name: "结束校验", exact: true }).count(), 0);
   const nextChange = page.getByRole("button", { name: "下一处修改", exact: true });
   assert.equal(await nextChange.isDisabled(), true);
   await page.screenshot({ path: path.join(workspace, "review-reading-light-1280.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+  const file = page.locator(".recording-name");
+  assert.equal(await file.getAttribute("title"), longName);
+  assert.equal(await page.locator(".review-heading .review-file").count(), 0);
+  assert.equal(await page.locator(".review-toolbar .recording-name").textContent(), longName);
+  assert.ok(await file.locator("span").evaluate(element => element.scrollWidth > element.clientWidth));
+  assert.ok(await file.evaluate(element => element.scrollWidth <= element.clientWidth));
+  const clock = (await page.locator(".review-clock").boundingBox())!;
+  const fileBox = (await file.boundingBox())!;
+  assert.ok(fileBox.x + fileBox.width < clock.x && clock.y < fileBox.y + fileBox.height);
+  const saved = (await page.locator("#review-save-state").boundingBox())!;
+  const narrowButtons = (await page.locator(".review-header-buttons").boundingBox())!;
+  assert.ok(saved.x + saved.width < narrowButtons.x && saved.y < narrowButtons.y + narrowButtons.height);
+  const exportBox = (await page.getByRole("button", { name: "导出校验稿" }).boundingBox())!;
+  assert.equal(exportBox.width, headerButtons[1].width);
+  assert.equal(exportBox.height, headerButtons[1].height);
+  assert.ok(await page.getByRole("button", { name: "说话人名称" }).isVisible());
   const mobilePlayer = await page.locator(".review-toolbar").boundingBox();
   assert.ok(mobilePlayer && mobilePlayer.y >= 0 && mobilePlayer.y + mobilePlayer.height <= 845);
   assert.equal(await firstParagraph.evaluate(element => element.scrollHeight <= element.clientHeight + 1), true);
   await page.screenshot({ path: path.join(workspace, "review-reading-390.png"), animations: "disabled" });
+  // 打开姓名下拉框时，时间与正文必须留在原位。
+  assert.ok(await speakerLabel.evaluate(node => node.scrollWidth > node.clientWidth));
+  const time = firstRow.locator(".review-timecode");
+  const beforeMenu = [await time.boundingBox(), await firstParagraph.boundingBox()];
+  assert.ok(await time.evaluate(button => parseFloat(getComputedStyle(button).paddingInlineStart) > 0));
+  await firstRow.locator(".review-speaker-label").click();
+  const speakerPicker = firstRow.locator(".review-speaker-picker");
+  await page.getByRole("option", { name: "未标注", exact: true }).waitFor();
+  assert.deepEqual([await time.boundingBox(), await firstParagraph.boundingBox()], beforeMenu);
+  await page.keyboard.press("Escape");
+  await speakerPicker.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.waitForFunction(() => (document.querySelector("audio")?.readyState ?? 0) >= 1);
   assert.equal(await page.locator("audio").evaluate(audio => (audio as HTMLAudioElement).duration), 1000);
@@ -118,16 +175,19 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   await page.waitForFunction(() => { const audio = document.querySelector("audio"); return audio && audio.paused && audio.currentTime >= 0.99; });
   assert.ok(await page.locator("audio").evaluate(audio => (audio as HTMLAudioElement).currentTime <= 1.08));
   assert.equal(await firstRow.getAttribute("aria-current"), "true");
+  assert.ok(await speakerLabel.evaluate(node => node.scrollWidth <= node.clientWidth));
   const secondRow = page.locator("#review-sentence-2");
   await secondRow.locator(".review-paragraph").click();
-  await secondRow.getByRole("textbox").fill("合成数据说明：这句已人工修改，保留独立的修改标记。");
+  await secondRow.getByRole("textbox").fill("合成数据说明：这句已人工修改。");
   await page.locator("#page-title").click();
   await page.getByText("已保存", { exact: true }).waitFor();
   assert.equal(await page.locator("#review-notice").count(), 0);
   await page.getByRole("button", { name: "回听第 3 句", exact: true }).click();
   await page.waitForFunction(() => { const audio = document.querySelector("audio"); return audio && audio.paused && audio.currentTime >= 2.99; });
-  assert.equal(await secondRow.getByText("已修改", { exact: true }).count(), 1);
+  assert.equal(await secondRow.getAttribute("aria-description"), "已修改");
+  assert.ok(await secondRow.getByRole("button", { name: "重置第 2 句" }).isVisible());
   assert.equal(await page.locator("#review-sentence-3").getAttribute("aria-current"), "true");
+  assert.ok(await speakerLabel.evaluate(node => node.scrollWidth > node.clientWidth));
   const currentTimecode = page.locator("#review-sentence-3 .review-timecode");
   assert.equal(await currentTimecode.evaluate(element => getComputedStyle(element).fontWeight), "700");
   assert.equal(await currentTimecode.evaluate(element => getComputedStyle(element).color),
@@ -147,7 +207,9 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
     await page.waitForFunction(expected => document.activeElement?.closest(".review-sentence")?.id === `review-sentence-${expected}`, index);
     assert.equal(await page.locator("audio").evaluate(audio => (audio as HTMLAudioElement).paused), true);
   }
-  await page.getByRole("button", { name: "重置第 4 句", exact: true }).click();
+  const resetButton = page.getByRole("button", { name: "重置第 4 句", exact: true });
+  assert.ok(await resetButton.locator(".el-icon svg").isVisible());
+  await resetButton.click();
   await nextChange.click();
   assert.equal(await page.evaluate(() => document.activeElement?.closest(".review-sentence")?.id), "review-sentence-2");
   await page.getByRole("button", { name: "回听第 3 句", exact: true }).click();
@@ -179,6 +241,11 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
     const audio = document.querySelector("audio");
     return audio && !audio.paused && audio.currentTime > start + 1.3 && document.querySelector(".review-sentence.is-current")?.id === `review-sentence-${Math.floor(audio.currentTime) + 1}`;
   }, startedAt);
+  // 连续播放已跨过句子边界，只有当前句的说话人临时加粗。
+  const boldNames = await page.locator(".review-speaker-label").evaluateAll(buttons =>
+    buttons.filter(button => getComputedStyle(button).fontWeight === "700")
+      .map(button => button.closest(".review-sentence")?.getAttribute("aria-current")));
+  assert.deepEqual(boldNames, ["true"]);
   const movingThumb = (await slider.boundingBox())!;
   await page.mouse.move(movingThumb.x + movingThumb.width / 2, movingThumb.y + movingThumb.height / 2);
   await page.mouse.down();
@@ -188,6 +255,10 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelector("audio")!.currentTime > 690);
   await page.getByRole("button", { name: "暂停", exact: true }).click();
+  await page.waitForFunction(() => {
+    const name = document.querySelector(".review-sentence.is-current .review-speaker-label");
+    return name && getComputedStyle(name).fontWeight === "500";
+  });
   await firstParagraph.scrollIntoViewIfNeeded();
 
   let releaseSave!: () => void;
@@ -199,7 +270,7 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   assert.equal(await first.inputValue(), original);
   assert.equal(await first.evaluate(element => element.scrollHeight <= element.clientHeight + 1), true, "编辑时长正文不能内部截断");
   await first.fill("浏览器保存期间仍保留的合成修改。");
-  assert.equal(await firstRow.getByText("已修改", { exact: true }).count(), 1);
+  assert.equal(await firstRow.getAttribute("aria-description"), "已修改");
   await page.locator(".language-select").click();
   await page.getByRole("option", { name: "English", exact: true }).click();
   await page.locator(".theme-select").click();
@@ -220,7 +291,8 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   await page.getByRole("button", { name: "Reset sentence 1", exact: true }).click();
   await page.getByText("Saved", { exact: true }).waitFor();
   assert.equal(await firstParagraph.innerText(), original);
-  assert.equal(await firstRow.getByText("Modified", { exact: true }).count(), 0);
+  assert.equal(await firstRow.getAttribute("aria-description"), null);
+  assert.equal(await firstRow.locator(".review-reset").count(), 0);
   assert.equal(await firstRow.locator(".review-speaker-label").innerText(), "Synthetic host");
   await page.screenshot({ path: path.join(workspace, "review-reading-dark-1280.png"), animations: "disabled" });
 
@@ -253,19 +325,19 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
   const exported = await (await context.request.get(new URL("/api/review", connection.url).href)).json() as ReviewDocument;
   assert.deepEqual(exported, beforeExport);
   assert.equal("delivery" in exported, false);
-  assert.equal("export_revision" in exported, false);
   assert.equal(exportResult.delivery.status, "COMPLETE");
   for (const file of Object.values(exportResult.delivery.files)) {
-    assert.equal(path.dirname(file.path!), path.join(workspace, "review_exports"));
-    assert.ok((await fs.stat(file.path!)).size > 0);
-    assert.equal((await page.locator("body").innerText()).includes(file.path!), false);
+    assert.equal(file.status, "READY");
+    assert.equal(path.dirname(file.path), path.join(workspace, "review_exports"));
+    assert.ok((await fs.stat(file.path)).size > 0);
+    assert.equal((await page.locator("body").innerText()).includes(file.path), false);
   }
   assert.equal(await page.locator("#review-save-state").innerText(), "Saved");
   await page.locator(".el-message--success").waitFor({ state: "hidden" });
   for (const status of ["PARTIAL", "FAILED"] as const) {
     await page.route("**/api/review/export", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({
       ok: true, cancelled: false, delivery: { status, files: {
-        docx: { status: "FAILED", message: "synthetic failure" },
+        docx: { status: "FAILED", message: { zh: "请关闭占用的文件后重试。", en: "Close the open file and retry." } },
         ...(status === "PARTIAL" ? { xlsx: { status: "READY", path: "D:/synthetic/completed.xlsx" } } : {}),
       }, message: "synthetic" },
     }) }), { times: 1 });
@@ -274,6 +346,16 @@ test("Edge阅读回听支持完整正文、重置、单一提示、导出目录�
       ? "Some reviewed documents could not be generated. Completed files and your saved edits are preserved."
       : "Reviewed documents could not be completed. Your saved edits and original files are preserved.", { exact: true }).waitFor();
     assert.equal(await page.locator(".el-alert").count(), 1);
+    const notice = page.locator("#review-notice");
+    assert.match(await notice.innerText(), /Word · Close the open file and retry\./);
+    assert.doesNotMatch(await notice.innerText(), /completed\.xlsx/);
+    if (status === "PARTIAL") {
+      await page.locator(".language-select").click();
+      await page.getByRole("option", { name: "简体中文", exact: true }).click();
+      await notice.getByText("Word · 请关闭占用的文件后重试。").waitFor();
+      await page.locator(".language-select").click();
+      await page.getByRole("option", { name: "English", exact: true }).click();
+    }
     assert.equal(await page.locator(".el-message--success").count(), 0);
     assert.equal(await page.locator("#review-save-state").innerText(), "Saved");
     await page.reload();

@@ -28,7 +28,9 @@ class WebStartupTests(RuntimeTestCase):
         self.server = Mock(spec=web.LocalServer)
         self.server.server_port = 12345
         self.server.recovery = {"removed_items": 0, "warnings": []}
-        self.server.session = Mock(token="synthetic-session-token", session_id="a" * 32, expires_at="2026-10-04T12:00:00+00:00")
+        self.server.session = Mock(token="synthetic-session-token", session_id="a" * 32,
+                                   selected_audio=None, initial_review_enabled=False,
+                                   expires_at="2026-10-04T12:00:00+00:00")
         self.server.serve_forever.side_effect = KeyboardInterrupt
 
     def start(self, *, automatic: bool, browser_result: bool | Exception = True) -> dict[str, object]:

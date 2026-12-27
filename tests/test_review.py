@@ -117,6 +117,22 @@ class ReviewTests(RuntimeTestCase):
         self.assertNotIn("begin_ms", draft["sentences"][0])
         self.cloud.assert_not_called()
 
+    def test_empty_speaker_names_only_save_new_ids_or_cleared_names(self) -> None:
+        """验证原有空姓名不占用版本，新增空编号和清空姓名仍可恢复。"""
+        review = self.open_review()
+        original = review.description()["speakers"]
+        self.assertEqual(review.save({"revision": 0, "speakers": original})["revision"], 0)
+        self.assertFalse((self.root / "review/draft.json").exists())
+        sentence = {"index": 1, "text": "另一页修改", "speaker_id": 0}
+        self.assertEqual(review.save({"revision": 0, "sentences": [sentence]})["revision"], 1)
+        speakers = [*original, {"id": 1, "name": ""}]
+        self.assertEqual(review.save({"revision": 1, "speakers": speakers})["revision"], 2)
+        self.assertEqual(review.save({"revision": 2, "speakers": [{"id": 0, "name": "嘉宾"}]})["revision"], 3)
+        self.assertEqual(review.save({"revision": 3, "speakers": original})["revision"], 4)
+        restored = self.open_review()
+        self.assertEqual(restored.description()["speakers"], speakers)
+        self.assertEqual(restored.save({"revision": 4, "speakers": speakers})["revision"], 4)
+
     def test_stale_save_and_immutable_fields_are_rejected(self):
         """验证旧版本、伪造句子和时间改动均不能覆盖已保存草稿。"""
         review = self.open_review()
@@ -169,7 +185,6 @@ class ReviewTests(RuntimeTestCase):
         self.edit_first(review, text='=HYPERLINK("https://example.invalid")')
         report = self.export_review(review)
         self.assertFalse(report["cancelled"])
-        self.assertNotIn("export_revision", report)
         self.assertEqual(report["delivery"]["status"], "COMPLETE")
         files = report["delivery"]["files"]
         for extension, record in files.items():
@@ -239,7 +254,6 @@ class ReviewTests(RuntimeTestCase):
             self.assertEqual(Path(file["path"]).name, f"{'录' * 80}-reviewed-{self.job_id}.{extension}")
         self.assertIn("录" * 110, Path(report["delivery"]["files"]["md"]["path"]).read_text(encoding="utf-8"))
         self.assertFalse((self.root / "review/draft.json").exists())
-        self.assertFalse((self.root / "review/status.json").exists())
 
     def test_export_cancel_keeps_draft_and_existing_files(self):
         """验证导出或取消都不修改持久稿件，取消也不改动已生成文件。"""
@@ -249,14 +263,12 @@ class ReviewTests(RuntimeTestCase):
         with patch.object(review._picker, "select", return_value=None), \
                 patch("asr_runtime.application.review.export_documents", side_effect=AssertionError("取消不能导出")):
             self.assertEqual(review.export({"revision": 1, "picker_id": "cancelled"}), {"ok": True, "cancelled": True})
-        self.assertFalse((self.root / "review/status.json").exists())
         self.assertFalse(list(Path(self.config["document_directory"]).glob("*-reviewed-*")))
         completed = self.export_review(review)
         files = {Path(item["path"]): Path(item["path"]).read_bytes() for item in completed["delivery"]["files"].values()}
         with patch.object(review._picker, "select", return_value=None):
             self.assertTrue(review.export({"revision": 1, "picker_id": "cancelled-again"})["cancelled"])
         self.assertEqual((self.root / "review/draft.json").read_bytes(), draft)
-        self.assertFalse((self.root / "review/status.json").exists())
         for path, content in files.items():
             self.assertEqual(path.read_bytes(), content)
 
@@ -298,7 +310,7 @@ class ReviewTests(RuntimeTestCase):
                 release.set()
             with self.assertRaises(ReviewConflict):
                 exporting.result(timeout=5)
-        self.assertFalse((self.root / "review/status.json").exists())
+        self.assertFalse(list(Path(self.config["document_directory"]).glob("*-reviewed-*")))
 
     def test_close_session_releases_waiting_export_picker(self):
         """验证关闭会话会释放等待中的目录窗口，不创建校对成品。"""
@@ -321,7 +333,7 @@ class ReviewTests(RuntimeTestCase):
             self.assertEqual(exporting.result(timeout=5), {"ok": True, "cancelled": True})
         self.assertTrue(review.description()["closed"])
         self.assertEqual(review.description()["revision"], 1)
-        self.assertFalse((self.root / "review/status.json").exists())
+        self.assertFalse(list(Path(self.config["document_directory"]).glob("*-reviewed-*")))
 
     def test_reset_sentence_removes_override_but_keeps_global_names(self):
         """验证恢复原文和归属会删除句子覆盖项，姓名与原时间保持独立。"""
@@ -365,7 +377,6 @@ class ReviewTests(RuntimeTestCase):
         self.assertEqual((self.root / "review/draft.json").read_bytes(), before)
         self.assertEqual(self.export_review(review)["delivery"]["status"], "COMPLETE")
         self.assertEqual((self.root / "review/draft.json").read_bytes(), before)
-        self.assertFalse((self.root / "review/status.json").exists())
 
     def test_saves_can_continue_during_export_but_overlapping_export_is_rejected(self):
         """验证导出固定旧快照，后续保存不阻塞且导出版本不会被误标为最新。"""
@@ -393,7 +404,6 @@ class ReviewTests(RuntimeTestCase):
                 release.set()
             report = exporting.result(timeout=10)
         self.assertNotIn("revision", report)
-        self.assertNotIn("export_revision", report)
         self.assertEqual(review.description()["revision"], 2)
         self.assertEqual(review.description()["sentences"][0]["text"], "最新正文")
         with self.assertRaises(ReviewConflict):
@@ -511,7 +521,6 @@ class ReviewTests(RuntimeTestCase):
             self.assertEqual(actual["sentences"], before["sentences"])
             self.assertEqual(actual["speakers"], before["speakers"])
             self.assertNotIn("delivery", actual)
-            self.assertNotIn("export_revision", actual)
         self.assertEqual(read_review_status(self.runtime, self.job_id)["revision"], 1)
 
     def test_audio_reselection_keeps_edits_saved_during_picker(self):
